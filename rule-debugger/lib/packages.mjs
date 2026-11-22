@@ -360,6 +360,19 @@ export function createPackages({ transport } = {}) {
         ByteArrayOutputStream,
       },
     },
+    // 七猫四合一等源用 hutool 的 md5Hex 做签名；补这个 shim 让调试器能跑这类源
+    cn: {
+      hutool: {
+        crypto: {
+          digest: {
+            DigestUtil: {
+              md5Hex: (v) => crypto.createHash('md5').update(String(v), 'utf8').digest('hex'),
+              sha256Hex: (v) => crypto.createHash('sha256').update(String(v), 'utf8').digest('hex'),
+            },
+          },
+        },
+      },
+    },
     android: {
       util: { Base64: androidBase64 },
     },

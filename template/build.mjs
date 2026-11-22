@@ -99,9 +99,18 @@ for (const k of META_KEYS) {
   if (meta[k] !== null && meta[k] !== undefined) values[k] = meta[k];
 }
 // 长文本/JS 顶层字段：文件优先，meta 同名字段作旧工程回退
+// header 等 JS 载荷可经 wrappers 记录包装（裸代码落文件），bookSourceComment 恒为纯文本
 for (const t of TOP_FILES) {
   const body = readText(t.file);
-  if (!absent(body)) values[t.key] = body;
+  if (absent(body)) continue;
+  const w = wrappers[t.key];
+  if (w && w.mode !== 'raw') {
+    values[t.key] = w.mode === '@js' ? (w.lead || '@js:\n') + body
+      : w.mode === 'js' ? (w.lead || '<js>\n') + body + '</js>' + (w.suffix || '')
+      : body;
+  } else {
+    values[t.key] = body;
+  }
 }
 const jslib = readText('src/jslib.js');
 if (!absent(jslib)) values.jsLib = jslib;

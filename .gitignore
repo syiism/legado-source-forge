@@ -6,3 +6,7 @@ projects/
 
 # 调试器本地状态可能含凭据
 .legado-debug-state.json
+
+.agents/
+scripts/
+阅读书源规则查询知识库/

@@ -56,10 +56,10 @@ export const OPTIONAL_TOP_CODE = [
 //   loginUi 只有一个文件：loginUi.js 写 @js: 体（末尾 JSON.stringify(res)，syiism 范式）；
 //   JSON 数据也在 JS 里返回。unbuild 遇到原始 JSON 时记 wrappers.mode='raw'，仍可单文件无损回环。
 export const SHELL = [
-  { key: 'exploreUrl', file: 'src/shell/exploreUrl.js' },
+  { key: 'exploreUrl', file: 'src/shell/exploreUrl.js', wrap: '@js' },
   { key: 'loginUi',    file: 'src/shell/loginUi.js', wrap: '@js' },
   { key: 'loginUrl',   file: 'src/shell/loginUrl.js', pureJs: true },
-  { key: 'searchUrl',  file: 'src/shell/searchUrl.js' },
+  { key: 'searchUrl',  file: 'src/shell/searchUrl.js', wrap: '@js' },
 ];
 
 // 规则对象：字段顺序 = 官方导出字母序。code 字段的 defaultMode 只用于从零编写；

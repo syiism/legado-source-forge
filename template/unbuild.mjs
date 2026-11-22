@@ -82,9 +82,19 @@ const meta = {};
 for (const k of META_KEYS) meta[k] = (topFileKeys.has(k) || book[k] === undefined) ? null : book[k];
 writeFileSync(B + 'src/meta.json', JSON.stringify(meta, null, 2) + '\n');
 
-// ---- 3b. 顶层长文本 / header ----
+// ---- 3b. 顶层长文本 / header（JS 载荷经 detect 写裸体，包装记入 wrappers） ----
+const topWrappers = {};
 for (const t of TOP_FILES) {
-  writeFileSync(B + t.file, book[t.key] === undefined ? ABSENT_CODE + '\n' : book[t.key]);
+  const raw = book[t.key];
+  if (raw === undefined) { writeFileSync(B + t.file, ABSENT_CODE + '\n'); continue; }
+  if (t.key === 'bookSourceComment' || typeof raw !== 'string' || !/^(@js:|<js>)/.test(raw)) {
+    writeFileSync(B + t.file, raw);
+    continue;
+  }
+  const d = detect(t.key, raw);
+  topWrappers[t.key] = { mode: d.mode, lead: d.lead };
+  if (d.suffix) topWrappers[t.key].suffix = d.suffix;
+  writeFileSync(B + t.file, d.body);
 }
 
 // ---- 4. jsLib / 顶层纯 JS ----
@@ -108,6 +118,8 @@ for (const sh of SHELL) {
   if (d.suffix) wrappers[sh.key].suffix = d.suffix;
   writeFileSync(B + sh.file, d.body);
 }
+
+for (const k in topWrappers) { if (topWrappers.hasOwnProperty(k)) { wrappers[k] = topWrappers[k]; } }
 
 // ---- 6. 规则对象（完整字段骨架；缺省占位） ----
 const groupKeys = new Set(RULES.map((g) => g.key));

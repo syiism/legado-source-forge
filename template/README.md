@@ -25,7 +25,7 @@ $EDITOR src/meta.json
 #    src/rules/search/index.mjs          → export const bookList = "$.data[*]";
 #    src/rules/search/bookList.js        → 需要长 JS 时再建，写 @js 裸代码
 #    src/rules/toc/chapterList.js        → 或继续用 index.mjs 里的选择器
-#    src/shell/searchUrl.js              → 完整字段值：裸 URL 或 "@js:\n…"
+#    src/shell/searchUrl.js              → @js: 裸代码体（前缀由 wrappers.json 复原）
 #    src/shell/loginUi.js                → 登录界面 JS：末尾 JSON.stringify(res)
 
 # 3. 装配 + 语法门禁
@@ -87,8 +87,8 @@ Legado 导出通常是「字母序 + 2 空格缩进 + 末尾换行」，模板�
 | 纯代码字段（`callBackJs` / `webJs` / `imageDecode` / `formatJs` / `preUpdateJs`） | `<组>/<字段>.js` | **裸代码**，无包装、无模板字符串，可直接 `node --check` |
 | 双形态字段（`bookList` / `chapterList` / `init` / `content`） | `<字段>.js` **或** `index.mjs` | 写了 `.js` 就按 `@js` 裸代码装配；否则取 `index.mjs` 里的完整规则文本（选择器 / JSONPath / 手写 `@js:`、`<js>` 串） |
 | 字符串字段（选择器 / JSONPath / URL） | `<组>/index.mjs` | `export const x = "…";`，保存**完整规则文本**（也可直接写 `"@js:\n…"`） |
-| 顶层 URL / 登录壳 | `src/shell/*` | **完整字段值**：裸 URL、`@js:` 体、`loginUrl` 函数库都原样写 |
-| `bookSourceComment` / `header` | `src/shell/comment.txt` / `src/shell/header.js` | **完整字段值**（header 常带 `@js:` 前缀，原样保留） |
+| 顶层 URL / 登录壳 | `src/shell/*` | searchUrl / exploreUrl 写 **`@js:` 裸代码体**（包装形态记入 `wrappers.json`，build 复原）；`loginUrl` 写纯 JS 函数库；`loginUi` 写 JS 体 |
+| `bookSourceComment` / `header` | `src/shell/comment.txt` / `src/shell/header.js` | comment 纯文本原样；header 若为 JS 载荷写**裸代码体**，包装记入 `wrappers.json`（构建复原），纯 JSON / 裸值原样 |
 | `loginUi` | `src/shell/loginUi.js` | **`@js:` 体**，末尾返回 `JSON.stringify(res)`（syiism 范式）；固定 JSON 也在这里返回 |
 | 顶层纯 JS | `src/optional/*.js` | 裸代码 |
 
@@ -108,7 +108,16 @@ Legado 导出通常是「字母序 + 2 空格缩进 + 末尾换行」，模板�
 }
 ```
 
-从零写源时保持 `{}` 即可：`.js` 原子默认按 `@js` 装配；纯 JS 字段按其本性输出裸代码。URL / 登录壳直接写完整值，不经过 wrappers（`loginUi` 的 `@js:` / `<js>` 形态由 wrappers 记录）。
+从零写源时保持 `{}` 即可：`.js` 原子默认按 `@js` 装配；纯 JS 字段按其本性输出裸代码。
+壳字段的包装由 wrappers 复原，以**裸代码落文件**（避免 IDE 把 `@js:` / `<js>` 标红）：
+
+| 键 | 裸文件 | wrappers 条目示例 |
+|---|---|---|
+| `searchUrl` / `exploreUrl` | `src/shell/searchUrl.js` = `function(){…}` | `{"mode":"@js","lead":"@js:\n"}` |
+| `loginUi` | `src/shell/loginUi.js` = `var res=[];…` | `{"mode":"@js","lead":"@js:\n"}` |
+| `header`（JS 载荷时） | `src/shell/header.js` = `var …;` | `{"mode":"@js","lead":"@js:\n"}` |
+
+`wrappers.json` 由 unbuild 自动识别写入；从零写源时用上表默认值即可。裸 URL、纯 JSON、纯文本壳不记 wrappers，文件即完整值。
 
 `loginUi` 只写一个 `src/shell/loginUi.js`（build 自动加 `@js:` 前缀）：
 
