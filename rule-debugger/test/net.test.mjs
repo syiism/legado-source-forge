@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { HttpClient, NetworkError, parseHeaderDump } from '../lib/net/http.mjs';
+import { HttpClient, NetworkError, parseHeaderDump, encodeUrlForCurl } from '../lib/net/http.mjs';
 import { Cassette, CassetteMiss } from '../lib/net/cassette.mjs';
 import { CookieJar } from '../lib/net/cookies.mjs';
 import { decodeBody, detectCharset, charsetFromContentType } from '../lib/net/charset.mjs';
@@ -131,6 +131,16 @@ test('请求头合并：UA > 书源 header > 单次请求，显式 Cookie 时不
   assert.equal(explicit.Cookie, 'manual=1');
 });
 
+test('curl URL 编码：保留已有 %XX，其余仍按 encodeURI 处理', () => {
+  assert.equal(
+    encodeUrlForCurl('https://x.test/?p=%7B%22t%22%3A1%7D'),
+    'https://x.test/?p=%7B%22t%22%3A1%7D',
+  );
+  assert.equal(encodeUrlForCurl('https://x.test/?q=你好'), 'https://x.test/?q=%E4%BD%A0%E5%A5%BD');
+  assert.equal(encodeUrlForCurl('https://x.test/?q=100%'), 'https://x.test/?q=100%25');
+  assert.equal(encodeUrlForCurl('https://x.test/?q=%ZZ'), 'https://x.test/?q=%25ZZ');
+});
+
 test('header dump：跳转响应与最终响应的 Set-Cookie 都收集', () => {
   const dump = [
     'HTTP/1.1 302 Found',
@@ -215,6 +225,40 @@ test('真实请求：重定向链内的 Set-Cookie 作用于下一跳', { skip: 
     assert.equal(echoed.url, '/echo');
     assert.equal(echoed.headers.cookie, 'sid=xyz');
     assert.equal(res.url, `http://127.0.0.1:${port}/echo`);
+  } finally {
+    child.kill();
+  }
+});
+
+test('真实请求：已编码的 %XX 不会被二次编码', { skip: !hasCurl, timeout: 15000 }, async () => {
+  const script = path.join(dir, 'echo-url-server.mjs');
+  fs.writeFileSync(script, [
+    "import http from 'node:http';",
+    "const server = http.createServer((req, res) => {",
+    "  res.writeHead(200, { 'content-type': 'application/json' });",
+    '  res.end(JSON.stringify({ url: req.url }));',
+    '});',
+    "server.listen(0, '127.0.0.1', () => console.log('ready ' + server.address().port));",
+  ].join('\n'));
+  const child = spawn(process.execPath, [script], { stdio: ['ignore', 'pipe', 'inherit'] });
+  try {
+    const port = await new Promise((resolve, reject) => {
+      let buffer = '';
+      child.stdout.on('data', (chunk) => {
+        buffer += chunk;
+        const match = /ready (\d+)/.exec(buffer);
+        if (match) resolve(Number(match[1]));
+      });
+      child.once('error', reject);
+      child.once('exit', (code) => reject(new Error(`server exited ${code}`)));
+    });
+    const payload = encodeURIComponent('{"t":1}');
+    const res = new HttpClient().request(
+      'GET',
+      `http://127.0.0.1:${port}/echo?payload=${payload}&q=你好`,
+    );
+    const echoed = JSON.parse(res.body);
+    assert.equal(echoed.url, `/echo?payload=${payload}&q=${encodeURIComponent('你好')}`);
   } finally {
     child.kill();
   }

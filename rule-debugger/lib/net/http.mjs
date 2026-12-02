@@ -31,6 +31,15 @@ function lowerKeys(headers) {
   return out;
 }
 
+// curl 需要非 ASCII 查询参数已百分号编码；但不能把 URL 里已有的 %XX 再编码成 %25XX。
+// 按合法转义切片：转义段原样保留，其余段交给 encodeURI。
+export function encodeUrlForCurl(url) {
+  return String(url)
+    .split(/(%[0-9A-Fa-f]{2})/g)
+    .map((part, index) => (index % 2 === 1 ? part : encodeURI(part)))
+    .join('');
+}
+
 const MAX_REDIRECTS = 5;
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
 
@@ -201,8 +210,9 @@ export class HttpClient {
   curlOnce(method, url, headers, body, preferCharset) {
     const headerFile = this.headerFileOnce();
     const marker = `__LD_META_${Math.random().toString(36).slice(2)}__`;
-    // OkHttp 会把非 ASCII 查询参数按 UTF-8 百分号编码；curl 原样发送会被站点 400
-    const curlUrl = encodeURI(url);
+    // OkHttp 会把非 ASCII 查询参数按 UTF-8 百分号编码；curl 原样发送会被站点 400。
+    // 注意不能直接 encodeURI(url)：它会把已编码的 %XX 二次编码。
+    const curlUrl = encodeUrlForCurl(url);
     const args = [
       '-sS', '--compressed',
       '--max-time', String(Math.max(1, Math.ceil(this.timeout / 1000))),

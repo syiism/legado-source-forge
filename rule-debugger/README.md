@@ -121,6 +121,8 @@ node rule-debugger/bin/legado-debug.mjs [--source <dist.json> | --project <dir>]
 
 头合并优先级：`--ua` → 书源 `header`（JSON 字符串容错）→ 单次请求 headers；请求未显式带 `Cookie` 时自动叠加 cookie jar。每一跳重定向都会重新合并，上一跳的 `Set-Cookie` 立即参与下一跳。
 
+发送前只对非 ASCII 等字符做百分号编码，**保留 URL 中已有的 `%XX`**；不会把 `%7B` 二次编码成 `%257B`（与 OkHttp 一致）。
+
 `data:…;base64,` 在本地解析，不经过 curl；URL 选项 `type` 非空时返回解码字节的 hex（对齐 `AnalyzeUrl.getStrResponseAwait`），否则按 charset 解码为文本。
 
 ### 状态与输出
