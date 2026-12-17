@@ -25,7 +25,7 @@ $EDITOR src/meta.json
 #    src/rules/search/index.mjs          → export const bookList = "$.data[*]";
 #    src/rules/search/bookList.js        → 需要长 JS 时再建，写 @js 裸代码
 #    src/rules/toc/chapterList.js        → 或继续用 index.mjs 里的选择器
-#    src/shell/searchUrl.js              → @js: 裸代码体（前缀由 wrappers.json 复原）
+#    src/shell/searchUrl.js              → 可写 @js: 裸代码体、裸 URL 或 /path（从零写源自动识别 raw）
 #    src/shell/loginUi.js                → 登录界面 JS：末尾 JSON.stringify(res)
 
 # 3. 装配 + 语法门禁
@@ -87,7 +87,7 @@ Legado 导出通常是「字母序 + 2 空格缩进 + 末尾换行」，模板�
 | 纯代码字段（`callBackJs` / `webJs` / `imageDecode` / `formatJs` / `preUpdateJs`） | `<组>/<字段>.js` | **裸代码**，无包装、无模板字符串，可直接 `node --check` |
 | 双形态字段（`bookList` / `chapterList` / `init` / `content`） | `<字段>.js` **或** `index.mjs` | 写了 `.js` 就按 `@js` 裸代码装配；否则取 `index.mjs` 里的完整规则文本（选择器 / JSONPath / 手写 `@js:`、`<js>` 串） |
 | 字符串字段（选择器 / JSONPath / URL） | `<组>/index.mjs` | `export const x = "…";`，保存**完整规则文本**（也可直接写 `"@js:\n…"`） |
-| 顶层 URL / 登录壳 | `src/shell/*` | searchUrl / exploreUrl 写 **`@js:` 裸代码体**（包装形态记入 `wrappers.json`，build 复原）；`loginUrl` 写纯 JS 函数库；`loginUi` 写 JS 体 |
+| 顶层 URL / 登录壳 | `src/shell/*` | searchUrl / exploreUrl 默认写 **`@js:` 裸代码体**；从零写源时也允许直接写裸 URL、`/path`、`{{}}` 模板或 JSON 数组，`build` 会自动按 raw 输出；已有 `@js:`/`<js>` 前缀会原样保留；`loginUrl` 写纯 JS 函数库；`loginUi` 写 JS 体 |
 | `bookSourceComment` / `header` | `src/shell/comment.txt` / `src/shell/header.js` | comment 纯文本原样；header 若为 JS 载荷写**裸代码体**，包装记入 `wrappers.json`（构建复原），纯 JSON / 裸值原样 |
 | `loginUi` | `src/shell/loginUi.js` | **`@js:` 体**，末尾返回 `JSON.stringify(res)`（syiism 范式）；固定 JSON 也在这里返回 |
 | 顶层纯 JS | `src/optional/*.js` | 裸代码 |
@@ -117,7 +117,7 @@ Legado 导出通常是「字母序 + 2 空格缩进 + 末尾换行」，模板�
 | `loginUi` | `src/shell/loginUi.js` = `var res=[];…` | `{"mode":"@js","lead":"@js:\n"}` |
 | `header`（JS 载荷时） | `src/shell/header.js` = `var …;` | `{"mode":"@js","lead":"@js:\n"}` |
 
-`wrappers.json` 由 unbuild 自动识别写入；从零写源时用上表默认值即可。裸 URL、纯 JSON、纯文本壳不记 wrappers，文件即完整值。
+`wrappers.json` 由 unbuild 自动识别写入；从零写源时用上表默认值即可。裸 URL、纯 JSON、纯文本壳不记 wrappers，文件即完整值；即使文件带末尾换行，build 在自动识别路径也会去掉单个结尾换行，避免污染字段值。
 
 `loginUi` 只写一个 `src/shell/loginUi.js`（build 自动加 `@js:` 前缀）：
 

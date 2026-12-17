@@ -9,7 +9,7 @@ const VALUE_FLAGS = new Set([
 
 const BOOLEAN_FLAGS = new Set([
   '--offline', '--follow', '--flow', '--no-gate', '--no-save', '--json', '--full', '--quiet',
-  '--show-secrets', '--help', '-h',
+  '--show-secrets', '--strict-api', '--help', '-h',
 ]);
 
 function newStep(kind, value) {
@@ -48,7 +48,7 @@ export function parseArgs(argv) {
     net: { timeout: 15000, ua: null, charset: null, offline: false, cassette: null, record: null, cookie: null, cookieJar: null },
     build: { noGate: false },
     state: { file: null, save: true },
-    output: { json: false, full: false, maxChars: 2000, quiet: false, showSecrets: false },
+    output: { json: false, full: false, maxChars: 2000, quiet: false, showSecrets: false, strictApi: false },
     help: false,
   };
   let current = null;
@@ -130,6 +130,7 @@ export function parseArgs(argv) {
       case '--full': config.output.full = true; break;
       case '--quiet': config.output.quiet = true; break;
       case '--show-secrets': config.output.showSecrets = true; break;
+      case '--strict-api': config.output.strictApi = true; break;
       case '--max-chars': {
         const n = Number(value());
         if (!Number.isFinite(n) || n < 0) throw new UsageError('--max-chars 需要非负整数');
@@ -181,6 +182,7 @@ export function usage() {
     '  --no-gate                构建时跳过 JS 语法门禁（模板占位符工程）',
     '  --state <file>  --no-save   变量/缓存持久化',
     '  --json  --full  --max-chars <n>  --quiet  --show-secrets',
+    '  --strict-api             降级 API（htmlFormat/t2s/s2t/验证码/WebView 等）直接报错而非仅告警',
     '',
     '示例：',
     '  node rule-debugger/bin/legado-debug.mjs --project ../legado-work/work/光遇聚合 \\',

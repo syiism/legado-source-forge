@@ -2,7 +2,7 @@
 
 零依赖、纯 Node CLI 的离线/联网调试器：从成品书源或 template 工程里取出**单条规则**（`@js:` / `<js>…</js>` 原子、`{{}}` 模板、JSONPath 字段或 URL 规则），在带 Legado 同名绑定的沙箱里执行，输出日志、网络调用、变量变更与返回值。
 
-- 不做 HTML 选择器引擎（CSS/XPath）；JSONPath 只覆盖常用子集。`--flow` 可自动跑搜索 → 详情 → 目录 → 正文；发现页、登录、多页目录/正文翻页仍不做。
+- 内置零依赖 HTML 选择器引擎：支持 `@CSS:`、Legado 默认 `class./tag./id./text./children`、`@` 链、`||/&&/%%` 与常见 jsoup CSS 伪类；XPath 显式报 `UNSUPPORTED_SELECTOR`。JSONPath 覆盖常用子集。`--flow` 可自动跑搜索 → 详情 → 目录 → 正文，含 `replaceRegex` 与 `nextContentUrl` 翻页；发现页、登录、多页目录仍不做。
 - 默认真实联网；`--offline` / `--cassette` 可切到确定性回放。
 - 与真机调试脚本互补：`scripts/legado-debug.py`（在原 `legado-work` 仓库）验证真机全链路，本工具验证单条规则/单步 URL。
 
@@ -81,7 +81,7 @@ node rule-debugger/bin/legado-debug.mjs [--source <dist.json> | --project <dir>]
 | `--chapter-index <n>` | 目录下标，0 起，默认 0 |
 | `--result <text\|@file>` | 给 `--flow` 时作为搜索响应体，跳过 searchUrl 请求（便于离线喂 fixture） |
 
-流程行为对齐 Legado 的主干：`init` 输出非空时作为详情字段内容；`tocUrl` 为空回退到书籍 URL；`bookUrl`/`tocUrl`/`chapterUrl` 都支持相对路径与 `,{...}` 选项；`chapterUrl` 为 data URI 时本地解析，`type` 非空得到 hex。每个子步骤都会出现在报告里，末尾额外给 `report.flow` 摘要。一次只跑选中的一本/一章，不做 `nextTocUrl`/`nextContentUrl`/`reverseToc`。
+流程行为对齐 Legado 的主干：`init` 输出非空时作为详情字段内容；`tocUrl` 为空回退到书籍 URL；`bookUrl`/`tocUrl`/`chapterUrl` 都支持相对路径与 `,{...}` 选项；`chapterUrl` 为 data URI 时本地解析，`type` 非空得到 hex。HTML 列表规则（`bookList`/`chapterList`）返回元素 HTML 供后续字段规则继续选择；正文阶段执行 `replaceRegex`，并在存在 `nextContentUrl` 时最多合并 3 页（自动跳过下一章 URL）。每个子步骤都会出现在报告里，末尾额外给 `report.flow` 摘要。一次只跑选中的一本/一章，仍不做 `nextTocUrl` 多页目录、`reverseToc` 与发现页/登录流水线。
 
 ### 每步输入
 
@@ -136,6 +136,7 @@ node rule-debugger/bin/legado-debug.mjs [--source <dist.json> | --project <dir>]
 | `--max-chars <n>` | 自定义截断长度 |
 | `--quiet` | 隐藏 toast/longToast/noop 噪音 |
 | `--show-secrets` | 关闭默认打码（`password/token/cookie/session/sid/secret/csrf`） |
+| `--strict-api` | 降级 API（`htmlFormat` / `t2s` / `s2t` / 验证码 / WebView 等）直接抛 `UnsupportedApiError`，避免弱模型把降级结果当成功 |
 
 退出码：`0` 成功，`1` 运行/JS 异常，`2` 用法错误，`3` cassette 未命中，`4` 构建失败。
 
@@ -163,7 +164,8 @@ node rule-debugger/bin/legado-debug.mjs [--source <dist.json> | --project <dir>]
 与 Legado（Rhino 1.8 + Android）一致的部分：
 
 - 规则原子语义：`@js:`、`<js>…</js>`、尾部 JSONPath / 请求选项、`{{}}` 模板；`@js` 代码体内的 `{{}}`、`@put`、`@get:` 也生效；
-- JSON result 下的裸字段 JSONPath（`data.books` / `title`）、`##正则##替换`、`java.getString/getStringList`（JSONPath 子集）；
+- JSON result 下的裸字段 JSONPath（`data.books` / `title`）、`##正则##替换`、`java.getString/getStringList`（JSONPath + HTML 引擎）；
+- HTML 选择器：`@CSS:`、`class./tag./id./text./children`、`@` 链、`||/&&/%%`、`.N`/`!N` 索引、常见伪类（`:contains/:has/:not/:nth-*` 等）；不支持的 XPath/伪类显式报错；
 - `java.ajax` 的同步语义、`url,{options}` 解析、GET/HEAD 丢弃 body、状态码 ≥400 仍返回；`java.get(key)` 与 `java.get(url, headers)` 按参数个数分派；
 - data URI 本地解析、`type` → hex、重定向逐跳处理并回填 `Set-Cookie`；
 - `source.getVariable()` 无参返回原始变量串、带参缺失返回 `""`；`putVariable(null)` 删除；
@@ -182,16 +184,16 @@ node rule-debugger/bin/legado-debug.mjs [--source <dist.json> | --project <dir>]
 | 数值/相等 | 不模拟 Java `int` 溢出与 Rhino `==` 隐式转换 |
 | 并发 | 不模拟多线程共享 jsLib 全局的竞态 |
 | WebView / 字体 / 压缩包 / 下载 | `webView*`、`startBrowserAwait`、字体、`unzipFile`、`downloadFile` 抛 `UnsupportedApiError`；`startBrowser`/`startBrowserDp`/`openVideoPlayer` 记录型 no-op（警告一次，规则可继续返回正文 URL）；`getVerificationCode` 返空串并警告一次 |
-| `htmlFormat` / `t2s` / `s2t` | 透传原值 + 警告一次 |
-| 选择器 | CSS/XPath、HTML 抽取不实现；`##正则##替换` 已在 JSON/JS 结果上应用，`@` 正则后缀仍不应用 |
-| `java.getString/getStringList` | 只支持 JSONPath 子集 + `##` 正则；不支持 CSS/XPath，`java.getStrRule` 未实现 |
+| `htmlFormat` / `t2s` / `s2t` | 透传原值 + 警告一次；`--strict-api` 下直接抛错 |
+| 选择器 | HTML 选择器支持常用 `@CSS:`/默认语法与常见伪类；XPath、未实现伪类、完整 `!` 排除/区间索引会显式报错，不再静默返回空 |
+| `java.getString/getStringList` | 支持 JSONPath 子集 + HTML 引擎 + `##` 正则；XPath 显式报错；`java.getStrRule` 未实现 |
 | 请求选项 `retry` / `timeout` | 只解析不执行：网络层固定用 `--timeout`，不做自动重试 |
-| 五环节细节 | `--flow` 不复刻 `checkKeyWord` 过滤、`canReName` 保护、`reverseToc`/`-` 目录排序、`nextTocUrl` 多页目录、`nextContentUrl` 正文翻页、`sourceRegex`/`replaceRegex`/`webJs` 后处理与 `nextChapterUrl` 上下文；一次只跑选中的一本/一章 |
+| 五环节细节 | `--flow` 已支持 HTML 列表元素、`replaceRegex`、`nextContentUrl` 单章翻页（最多 3 页）；仍不复刻 `checkKeyWord` 过滤、`canReName` 保护、`reverseToc`/`-` 目录排序、`nextTocUrl` 多页目录、`sourceRegex`/`webJs` 后处理与 `nextChapterUrl` 上下文；一次只跑选中的一本/一章 |
 | 列表迭代 | `--flow` 只取第 N 条，不批量解析全部搜索结果或全部章节 |
 
 ### java.* 支持
 
-- 真实实现：`md5Encode/md5Encode16`、`base64Encode/base64Decode/base64DecodeToByteArray`、`hexEncodeToString/hexDecodeToString/hexDecodeToByteArray`、`digestHex/digestBase64Str`、`HMacHex/HMacBase64`、`createSymmetricCrypto`、`createAsymmetricCrypto`、`encodeURI`、`strToBytes/bytesToStr`（UTF-8）、`timeFormat/timeFormatUTC`、`randomUUID`、`androidId`（固定假值）、`toURL`、`getString/getStringList`（当前 result 的 JSONPath + `##` 正则）。
+- 真实实现：`md5Encode/md5Encode16`、`base64Encode/base64Decode/base64DecodeToByteArray`、`hexEncodeToString/hexDecodeToString/hexDecodeToByteArray`、`digestHex/digestBase64Str`、`HMacHex/HMacBase64`（参数顺序 `(data, algorithm, key)`）、`createSymmetricCrypto`、`createAsymmetricCrypto`（支持 `(transformation)` + `setPublicKey/setPrivateKey` 与旧的三参写法）、`createSign`（`SHA256withRSA` 等）、`encodeURI`（仅 UTF-8，非 UTF-8 显式报错）、`strToBytes/bytesToStr`（UTF-8/解码支持字符集）、`timeFormat/timeFormatUTC`、`randomUUID`、`androidId`（固定假值）、`toURL`、`getString/getStringList`（JSONPath + HTML 引擎 + `##` 正则）。
 - 记录型 no-op：`toast/longToast/log/refreshExplore/reLoginView/upLoginData/refreshJSLib/refreshContent/showBrowser/showReadingBrowser/open/openUrl/setContent`。
 - `get(key)` 读 `java.put` 写入的变量；`get(url, headers)`（两个参数）以及 `connect/head/post/ajax` 返回 `{body(), code(), headers(), url(), toString()}`；`ajax` 失败时返回错误文本（与 Legado 返回堆栈字符串一致），但 `OFFLINE` / `CASSETTE_MISS` 会抛出以中断调试。
 - `Packages.*`：`java.lang`（String/StringBuilder/Integer/Long/Thread/System）、`java.net`（URLEncoder + URL.openConnection → 调试器 HTTP 客户端）、`java.io`（ByteArray 流）、`java.util`（Base64/UUID/Arrays/HashMap/zip.GZIPInputStream）、`java.security`（MessageDigest/SecureRandom）、`java.nio.charset.StandardCharsets`、`android.util.Base64`、`javax.crypto.Cipher` + `SecretKeySpec/IvParameterSpec/GCMParameterSpec`。
@@ -206,10 +208,10 @@ node rule-debugger/bin/legado-debug.mjs [--source <dist.json> | --project <dir>]
 | `hexEncodeToString/hexDecodeToString` | UTF-8 ↔ hex |
 | `digestHex(data, alg='md5')` | md5/sha1/sha256/sha384/sha512/sha3-256/sha3-512；`md5_16` 走截断 |
 | `digestBase64Str` | 同上，Base64 输出 |
-| `HMacHex/HMacBase64(alg, key, data)` | 默认 `HmacSHA256` |
+| `HMacHex/HMacBase64(data, algorithm, key)` | 与 Legado 参数顺序一致，默认 `HmacSHA256` |
 | `createSymmetricCrypto(t, key, iv)` | AES/DES/3DES × ECB/CBC/CFB/OFB/CTR/GCM；`NoPadding` → `setAutoPadding(false)`；DES 在 OpenSSL 3 下用「三组相同密钥的 3DES」等价实现 |
-| `createAsymmetricCrypto(t, pub, priv)` | RSA 加密/解密，支持 `…/NoPadding` |
-| `createSign` | 未实现，调用即抛错 |
+| `createAsymmetricCrypto(t, pub?, priv?)` | RSA 加密/解密，支持 `…/NoPadding`；兼容 Legado 的 `createAsymmetricCrypto(t)` + `setPublicKey/setPrivateKey` |
+| `createSign(alg)` | `SHA256withRSA` 等：`sign/signHex/signBase64`、`verify/verifyHex/verifyBase64`，支持 `setPrivateKey/setPublicKey` |
 
 已知细节：`decryptStr` 按 Base64 输入处理（Hutool 会自动识别 Hex/Base64，这里只覆盖常见用法）；`createSymmetricCrypto` 不支持 `key=null`（随机密钥）。
 
@@ -250,7 +252,7 @@ node rule-debugger/bin/legado-debug.mjs [--source <dist.json> | --project <dir>]
 node --test rule-debugger/test/*.test.mjs
 ```
 
-Node 24 的 `node --test <dir>` 会把目录当 glob 命中再当文件执行，需用上面的通配写法。当前 82 条测试，覆盖：规则提取/后缀矩阵、裸 JSONPath/`{{}}`/`@put`/`##` 正则、`java.get` 重载与 `getString/getStringList`、`--follow`、`--flow`（默认第 1 本/第 1 章、索引选择、空搜索报错、`--result` 喂搜索响应、章节 data URI + type）、`--project` 的 `--no-gate` 回退、data URI 的 type→hex、jsLib 跨步可见与 completion value、日志与 Rhino 提示、cassette 回放确定性、offline/未命中、cookie jar、真实重定向链 Cookie（无 curl 时跳过）、GBK 解码、md5/base64/HMAC/NIST AES 向量、RSA 往返、Packages Java 桥（URL/流/gzip/头迭代器）、源变量 raw 同步、CLI 退出码 0/1/2/3/4。
+Node 24 的 `node --test <dir>` 会把目录当 glob 命中再当文件执行，需用上面的通配写法。当前 107 条测试（`npm test` 为准），新增覆盖：HTML 选择器（`@CSS:`/默认语法/伪类/组合器/实体/未闭合标签/XPath 显式报错）、HTML `--flow`（列表元素、`replaceRegex`、`nextContentUrl` 翻页）、HMAC Legado 参数顺序、RSA setter 风格与 Node 24 兼容、`createSign`、模板裸 URL/@js 自动包装。
 
 ## 安全提示
 
@@ -260,4 +262,4 @@ Node 24 的 `node --test <dir>` 会把目录当 glob 命中再当文件执行，
 
 ## 本次不做
 
-HTML/CSS/XPath 选择器引擎、发现页/登录/多页目录与正文翻页流水线、WebView/浏览器登录、`--watch`、Web UI。后续可在本 runtime 上叠加选择器引擎，让 HTML 站点的搜索结果与章节列表也能进入 `--flow`。
+完整 XPath 引擎、发现页/登录/多页目录流水线、WebView/浏览器登录、`--watch`、Web UI。HTML 选择器与基础 `--flow` 已可在本 runtime 上使用；建议优先补真实 HTML `fixtures/` 回归与登录/目录分页。

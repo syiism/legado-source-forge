@@ -79,11 +79,13 @@ function hmacAlgorithm(name) {
   return digestAlgorithm(raw || 'sha256').alg;
 }
 
-export function hmacHex(algorithm, key, data) {
+// Legado JsEncodeUtils: HMacHex(data, algorithm, key) / HMacBase64(data, algorithm, key).
+// Keep the exact argument order so source code written for Legado behaves identically here.
+export function hmacHex(data, algorithm = 'HmacSHA256', key = '') {
   return crypto.createHmac(hmacAlgorithm(algorithm), unsignedBuffer(key)).update(unsignedBuffer(data)).digest('hex');
 }
 
-export function hmacBase64(algorithm, key, data) {
+export function hmacBase64(data, algorithm = 'HmacSHA256', key = '') {
   return crypto.createHmac(hmacAlgorithm(algorithm), unsignedBuffer(key)).update(unsignedBuffer(data)).digest('base64');
 }
 
@@ -195,48 +197,146 @@ function toPem(value, label) {
   return `-----BEGIN ${label}-----\n${wrapped}\n-----END ${label}-----`;
 }
 
-export function createAsymmetricCrypto(transformation, key, privateKey) {
-  const padding = /NoPadding/i.test(String(transformation))
-    ? crypto.constants.RSA_NO_PADDING
-    : crypto.constants.RSA_PKCS1_PADDING;
-  const privatePem = privateKey ? toPem(privateKey, 'PRIVATE KEY') : null;
-  const rawKey = String(key ?? '');
-
-  const publicKeyObject = () => {
-    if (/-----BEGIN/.test(rawKey)) {
-      if (/PRIVATE KEY/.test(rawKey)) return crypto.createPublicKey(rawKey);
-      return crypto.createPublicKey(rawKey);
-    }
-    if (privatePem) return crypto.createPublicKey(privatePem);
-    return crypto.createPublicKey(toPem(rawKey, 'PUBLIC KEY'));
-  };
-  const privateKeyObject = () => {
-    const pem = privatePem ?? (/PRIVATE KEY/.test(rawKey) ? rawKey : toPem(rawKey, 'PRIVATE KEY'));
-    return crypto.createPrivateKey(pem);
-  };
-
-  return {
-    encrypt(data) {
-      return signedBytes(crypto.publicEncrypt({ key: publicKeyObject(), padding }, unsignedBuffer(data)));
-    },
-    encryptBase64(data) {
-      return crypto.publicEncrypt({ key: publicKeyObject(), padding }, unsignedBuffer(data)).toString('base64');
-    },
-    decrypt(data) {
-      return signedBytes(crypto.privateDecrypt({ key: privateKeyObject(), padding }, unsignedBuffer(data)));
-    },
-    decryptBase64(data) {
-      return signedBytes(crypto.privateDecrypt({ key: privateKeyObject(), padding },
-        Buffer.from(String(data).replace(/\s+/g, ''), 'base64')));
-    },
-    decryptStr(data) {
-      return crypto.privateDecrypt({ key: privateKeyObject(), padding }, unsignedBuffer(data)).toString('utf8');
-    },
-  };
+function privateDecryptPkcs1(keyObject, data) {
+  // Node 24 / OpenSSL 3 rejects RSA_PKCS1_PADDING for privateDecrypt. Decrypt with
+  // RSA_NO_PADDING and strip PKCS#1 v1.5 padding ({0x00, 0x02, PS, 0x00, M}) ourselves.
+  const block = crypto.privateDecrypt({ key: keyObject, padding: crypto.constants.RSA_NO_PADDING }, unsignedBuffer(data));
+  if (block.length < 11 || block[0] !== 0x00 || block[1] !== 0x02) {
+    throw new Error('RSA PKCS#1 v1.5 解密失败：密文或私钥不匹配');
+  }
+  const sep = block.indexOf(0x00, 2);
+  if (sep < 10) throw new Error('RSA PKCS#1 v1.5 解密失败：填充无效');
+  return block.subarray(sep + 1);
 }
 
-export function createSign() {
-  throw new Error('java.createSign 尚未实现（离线调试器不支持签名对象）');
+function makePrivateKeyObject(value) {
+  const text = String(value ?? '').trim();
+  if (text.includes('-----BEGIN')) return crypto.createPrivateKey(text);
+  try {
+    return crypto.createPrivateKey(toPem(text, 'PRIVATE KEY'));
+  } catch {
+    return crypto.createPrivateKey(toPem(text, 'RSA PRIVATE KEY'));
+  }
+}
+
+function makePublicKeyObject(value) {
+  const text = String(value ?? '').trim();
+  if (text.includes('PRIVATE KEY')) return crypto.createPublicKey(text);
+  if (text.includes('-----BEGIN')) return crypto.createPublicKey(text);
+  try {
+    return crypto.createPublicKey(toPem(text, 'PUBLIC KEY'));
+  } catch {
+    return crypto.createPublicKey(toPem(text, 'RSA PUBLIC KEY'));
+  }
+}
+
+export function createAsymmetricCrypto(transformation, key, privateKey) {
+  const noPadding = /NoPadding/i.test(String(transformation));
+  let publicKeyPem = key === undefined || key === null ? '' : String(key);
+  let privateKeyPem = privateKey === undefined || privateKey === null ? '' : String(privateKey);
+
+  const getPublicKey = () => {
+    if (!publicKeyPem && !privateKeyPem) throw new Error('createAsymmetricCrypto: 未设置公钥或私钥');
+    return makePublicKeyObject(publicKeyPem || privateKeyPem);
+  };
+  const getPrivateKey = () => {
+    if (!privateKeyPem) throw new Error('createAsymmetricCrypto: 未设置私钥');
+    return makePrivateKeyObject(privateKeyPem);
+  };
+
+  const api = {
+    // Legado exposes setPublicKey/setPrivateKey on the object returned by
+    // createAsymmetricCrypto(transformation). The optional (key, privateKey)
+    // constructor arguments are kept for convenience and backward compatibility.
+    setPublicKey(next) {
+      publicKeyPem = String(next ?? '');
+      return api;
+    },
+    setPrivateKey(next) {
+      privateKeyPem = String(next ?? '');
+      return api;
+    },
+    encrypt(data) {
+      if (noPadding) {
+        return signedBytes(crypto.publicEncrypt({ key: getPublicKey(), padding: crypto.constants.RSA_NO_PADDING }, unsignedBuffer(data)));
+      }
+      return signedBytes(crypto.publicEncrypt({ key: getPublicKey(), padding: crypto.constants.RSA_PKCS1_PADDING }, unsignedBuffer(data)));
+    },
+    encryptBase64(data) {
+      const bytes = noPadding
+        ? crypto.publicEncrypt({ key: getPublicKey(), padding: crypto.constants.RSA_NO_PADDING }, unsignedBuffer(data))
+        : crypto.publicEncrypt({ key: getPublicKey(), padding: crypto.constants.RSA_PKCS1_PADDING }, unsignedBuffer(data));
+      return bytes.toString('base64');
+    },
+    decrypt(data) {
+      if (noPadding) {
+        return signedBytes(crypto.privateDecrypt({ key: getPrivateKey(), padding: crypto.constants.RSA_NO_PADDING }, unsignedBuffer(data)));
+      }
+      return signedBytes(privateDecryptPkcs1(getPrivateKey(), data));
+    },
+    decryptBase64(data) {
+      const bytes = Buffer.from(String(data).replace(/\s+/g, ''), 'base64');
+      if (noPadding) {
+        return signedBytes(crypto.privateDecrypt({ key: getPrivateKey(), padding: crypto.constants.RSA_NO_PADDING }, bytes));
+      }
+      return signedBytes(privateDecryptPkcs1(getPrivateKey(), bytes));
+    },
+    decryptStr(data) {
+      const bytes = Buffer.from(String(data).replace(/\s+/g, ''), 'base64');
+      if (noPadding) {
+        return crypto.privateDecrypt({ key: getPrivateKey(), padding: crypto.constants.RSA_NO_PADDING }, bytes).toString('utf8');
+      }
+      return privateDecryptPkcs1(getPrivateKey(), bytes).toString('utf8');
+    },
+  };
+  return api;
+}
+
+function signAlgorithmParts(name) {
+  const raw = String(name ?? 'SHA256withRSA').replace(/\s+/g, '');
+  const m = /^(MD5|SHA-?1|SHA-?224|SHA-?256|SHA-?384|SHA-?512|SHA3-?256|SHA3-?512)(?:with)?(RSA|ECDSA|DSA|NONE)$/i.exec(raw);
+  if (!m) throw new Error(`Unsupported signature algorithm: ${name}`);
+  const hash = m[1].toLowerCase()
+    .replace(/^sha-?(\d+)$/, 'sha$1')
+    .replace(/^sha3-?(\d+)$/, 'sha3-$1');
+  return { hash, keyType: m[2].toUpperCase() };
+}
+
+export function createSign(algorithm = 'SHA256withRSA') {
+  const { hash, keyType } = signAlgorithmParts(algorithm);
+  let publicKeyPem = '';
+  let privateKeyPem = '';
+
+  const api = {
+    setPublicKey(next) { publicKeyPem = String(next ?? ''); return api; },
+    setPrivateKey(next) { privateKeyPem = String(next ?? ''); return api; },
+    sign(data) {
+      if (!privateKeyPem) throw new Error('createSign: 未设置私钥');
+      const key = makePrivateKeyObject(privateKeyPem);
+      const options = keyType === 'RSA' ? { key, padding: crypto.constants.RSA_PKCS1_PADDING } : key;
+      return signedBytes(crypto.sign(hash, unsignedBuffer(data), options));
+    },
+    signHex(data) {
+      return Buffer.from(api.sign(data).map((b) => b & 255)).toString('hex');
+    },
+    signBase64(data) {
+      return Buffer.from(api.sign(data).map((b) => b & 255)).toString('base64');
+    },
+    verify(data, signature) {
+      if (!publicKeyPem) throw new Error('createSign: 未设置公钥');
+      const sig = Array.isArray(signature) ? Buffer.from(signature.map((b) => b & 255)) : unsignedBuffer(signature);
+      const key = makePublicKeyObject(publicKeyPem);
+      const options = keyType === 'RSA' ? { key, padding: crypto.constants.RSA_PKCS1_PADDING } : key;
+      return crypto.verify(hash, unsignedBuffer(data), options, sig);
+    },
+    verifyHex(data, signatureHex) {
+      return api.verify(data, Buffer.from(String(signatureHex), 'hex'));
+    },
+    verifyBase64(data, signatureBase64) {
+      return api.verify(data, Buffer.from(String(signatureBase64).replace(/\s+/g, ''), 'base64'));
+    },
+  };
+  return api;
 }
 
 export function signedBytesOf(data) {

@@ -92,9 +92,9 @@ export function renderHuman(report, options = {}) {
     } else if (step.suffix?.kind === 'options') {
       lines.push(`  suffix: 请求选项 ${truncateText(JSON.stringify(step.suffix.json), maxChars, full)}（加 --follow 才会发请求）`);
     } else if (step.suffix?.kind === 'selector') {
-      lines.push(`  suffix: CSS 选择器「${step.suffix.text}」需要选择器引擎，已跳过`);
+      lines.push(`  suffix: 选择器「${step.suffix.text}」未应用（当前 result 不是 HTML/JSON，或规则未命中）`);
     } else if (step.suffix?.kind === 'regex') {
-      lines.push(`  suffix: 正则「${step.suffix.text}」需要选择器引擎，已跳过`);
+      lines.push(`  suffix: @ 正则后缀「${step.suffix.text}」未应用（当前 result 不是 HTML/JSON）`);
     }
   }
 

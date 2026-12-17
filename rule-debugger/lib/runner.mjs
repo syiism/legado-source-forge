@@ -105,6 +105,10 @@ function evaluatePlainRule(value, rule, store) {
   if (text.startsWith('$') || (isJsonText(value) && looksLikeJsonPath(base))) {
     return { value: evaluateRule(value, text), matched: true };
   }
+  // ##regex##replacement works on HTML as well as on plain text (e.g. replaceRegex post-processing).
+  if (text.includes('##')) {
+    return { value: evaluateRule(value, text), matched: true };
+  }
   if (looksLikeHtml(value)) {
     return { value: evaluateRule(value, text), matched: true };
   }
@@ -200,6 +204,7 @@ export function run(config) {
   const events = [];
   let currentStep = 0;
   const hooks = {
+    strictApi: Boolean(config.output?.strictApi),
     log(kind, text) {
       events.push({ step: currentStep, type: 'log', kind, text: String(text) });
     },
@@ -410,7 +415,8 @@ export function run(config) {
           if (text.startsWith('@Json:')) return evaluateRuleString(resultInput, text.slice(6));
           if (text.startsWith('@json:')) return evaluateRuleString(resultInput, text.slice(6));
           if (text.startsWith('@CSS:') || text.startsWith('@XPath:') || text.startsWith('//')) {
-            throw new UsageError(`内嵌规则暂不支持选择器求值：${text}`);
+            // @CSS: 走内置 HTML 引擎；@XPath:/开头的 XPath 会由引擎抛出明确的 UNSUPPORTED_SELECTOR。
+            return evaluateRuleString(resultInput, text);
           }
           if (text.startsWith('$') || text.startsWith('@')) {
             return evaluateRuleString(resultInput, text);
@@ -432,15 +438,26 @@ export function run(config) {
           rawValue = skipTemplate ? atom.raw : renderTemplate(atom.raw, resolveInner);
           chainValue = toChain(rawValue);
         } else if (atom.mode === 'plain') {
-          const plain = evaluatePlainRule(resultInput, atom.raw, store);
-          if (plain.matched && plain.value === undefined) {
-            hooks.warn(`规则 ${String(atom.raw).trim()} 未命中当前 result`);
-            rawValue = '';
+          const listField = ['ruleSearch.bookList', 'ruleExplore.bookList', 'ruleToc.chapterList'].includes(record.label);
+          if (listField && looksLikeHtml(resultInput)) {
+            // Legado BookList/BookChapterList 对 HTML 列表使用 getElements(rule)，
+            // 返回元素集合而不是字符串；后续字段规则继续在这些元素的 HTML 上求值。
+            const baseRule = atom.raw.includes('##') ? atom.raw.split('##')[0].trim() : atom.raw;
+            const elements = selectIn(resultInput, baseRule);
+            rawValue = Array.from(elements, (el) => el.outerHtml());
+            chainValue = toChain(rawValue);
+            record.suffixApplied = describeValue(rawValue);
           } else {
-            rawValue = plain.value;
-            if (plain.matched) record.suffixApplied = describeValue(rawValue);
+            const plain = evaluatePlainRule(resultInput, atom.raw, store);
+            if (plain.matched && plain.value === undefined) {
+              hooks.warn(`规则 ${String(atom.raw).trim()} 未命中当前 result`);
+              rawValue = '';
+            } else {
+              rawValue = plain.value;
+              if (plain.matched) record.suffixApplied = describeValue(rawValue);
+            }
+            chainValue = toChain(rawValue);
           }
-          chainValue = toChain(rawValue);
         } else {
           rawValue = atom.raw;
           chainValue = toChain(rawValue);
@@ -739,6 +756,58 @@ export function run(config) {
         runOne(contentStep);
         finalContent = flowChain;
       }
+
+      // 正文翻页：nextContentUrl 只用于合并同一章的后续页，不能指向下一章（nextChapterUrl）。
+      if (hasRule('ruleContent', 'nextContentUrl')) {
+        const pages = [finalContent];
+        const seenUrls = new Set([String(chapterUrlRaw)]);
+        let pageBody = contentBody;
+        let pageBase = chapterBase;
+        let pageUrl = String(chapterUrlRaw);
+        const nextChapterUrl = chapterIndex + 1 < chapters.length
+          ? (() => {
+            const nextChapter = chapters[chapterIndex + 1];
+            if (nextChapter && typeof nextChapter === 'object') return String(nextChapter.url ?? nextChapter.chapterUrl ?? '');
+            return '';
+          })()
+          : '';
+        for (let pageNo = 0; pageNo < 3; pageNo += 1) {
+          stage = 'content.nextContentUrl';
+          runOne(ruleStep('content.nextContentUrl', pageBody, pageBase));
+          const nextRaw = String(flowChain ?? '').trim();
+          if (!nextRaw) break;
+          let nextUrl;
+          try { nextUrl = new URL(nextRaw, pageBase).toString(); } catch { break; }
+          if (!/^(?:https?:|data:)/i.test(nextUrl)) break;
+          if (seenUrls.has(nextUrl) || nextUrl === pageUrl) break;
+          if (nextChapterUrl && (nextUrl === nextChapterUrl || nextUrl.endsWith(nextChapterUrl))) break;
+          seenUrls.add(nextUrl);
+          stage = `flow.content.page${pageNo + 2}`;
+          const pageRecord = runOne(fetchStep(nextRaw, pageBase, stage));
+          pageBody = flowChain;
+          pageBase = pageRecord.followed?.url || nextUrl;
+          pageUrl = pageBase;
+          stage = 'content.content';
+          const pageStep = ruleStep('content.content', pageBody, pageBase);
+          pageStep.title = chapter.title ?? '';
+          runOne(pageStep);
+          pages.push(flowChain);
+        }
+        if (pages.length > 1) finalContent = pages.join('\n');
+      }
+
+      // 全文替换：Legado 会先逐行 trim，再把 replaceRegex 当规则应用到拼接后的正文。
+      if (hasRule('ruleContent', 'replaceRegex')) {
+        if (finalContent.includes('\n')) {
+          finalContent = finalContent.split(/\r?\n/).map((line) => line.trim()).join('\n');
+        }
+        stage = 'content.replaceRegex';
+        const replaceStep = ruleStep('content.replaceRegex', finalContent, chapterBase);
+        replaceStep.title = chapter.title ?? '';
+        runOne(replaceStep);
+        finalContent = flowChain;
+      }
+
       summary.content = { title: chapter.title ?? '', chars: finalContent.length, bytes: Buffer.byteLength(finalContent) };
       summary.book.name = book.name ?? '';
       summary.book.bookUrl = String(book.bookUrl ?? '');

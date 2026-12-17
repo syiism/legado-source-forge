@@ -58,14 +58,39 @@ function commentOnly(body) {
   });
 }
 function wrap(key, body, defaultMode) {
-  const w = wrappers[key] || {};
-  const mode = w.mode || defaultMode;
-  const suffix = w.suffix || '';
-  const lead = w.lead || (mode === '@js' ? '@js:\n' : '<js>\n');
-  if (mode === 'raw') return body;
-  if (mode === '@js') return lead + body;
-  if (mode === 'js') return lead + body + '</js>' + suffix;
+  const w = wrappers[key];
+  if (w && w.mode) {
+    const suffix = w.suffix || '';
+    const lead = w.lead || (w.mode === '@js' ? '@js:\n' : '<js>\n');
+    if (w.mode === 'raw') return body;
+    if (w.mode === '@js') return lead + body;
+    if (w.mode === 'js') return lead + body + '</js>' + suffix;
+    fail(key + ' 未知包装模式: ' + w.mode);
+  }
+  // 从零写源且未显式配置 wrappers 时按内容自动判断：
+  // - 已带 @js:/<js> 的完整值原样保留，避免二次包装；
+  // - searchUrl / exploreUrl 的裸 URL、路径、{{}} 模板或 JSON 数组按 raw 输出；
+  // - 其余按字段默认包装（模板默认是 @js 裸代码体）。
+  const cleanBody = body.replace(/\r?\n$/, '');
+  const text = cleanBody.trimStart();
+  if (text.startsWith('@js:') || text.startsWith('<js>')) return cleanBody;
+  if ((key === 'searchUrl' || key === 'exploreUrl') && looksLikeRawShell(text)) return cleanBody;
+  const mode = defaultMode;
+  const suffix = '';
+  const lead = w?.lead || (mode === '@js' ? '@js:\n' : '<js>\n');
+  if (mode === 'raw') return cleanBody;
+  if (mode === '@js') return lead + cleanBody;
+  if (mode === 'js') return lead + cleanBody + '</js>' + suffix;
   fail(key + ' 未知包装模式: ' + mode);
+}
+
+function looksLikeRawShell(text) {
+  if (!text) return false;
+  if (/^(?:https?:\/\/|data:|\/)/i.test(text)) return true;
+  if (/^\[\s*[\{\[]/.test(text) || /^\[\s*\]$/.test(text)) return true;
+  // 仅含模板变量的 URL（如 ?q={{key}}）也按 raw；普通 JS 一般以关键字/括号/function 开头。
+  if (text.includes('{{') && !/^(?:function\b|\(|const\b|let\b|var\b|return\b)/.test(text)) return true;
+  return false;
 }
 function textValue(group, f) {
   const mod = TEXT_MOD[group.key];

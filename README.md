@@ -24,7 +24,11 @@
 - `java.get(key)` / `java.get(url, headers)` 重载，新增 `java.getString/getStringList`；
 - `--follow`：把规则返回的 `url,{options}` 按 `bookSourceUrl/baseUrl` 解析并发请求，响应体进入下一步；
 - `--flow`：自动串联搜索 → 详情 → 目录 → 正文，默认第 1 本搜索结果、第 1 章，可用 `--book-index` / `--chapter-index` 选择；
-- data URI 本地解析、`{"type":...}` 返回 hex、重定向链内 `Set-Cookie` 立即生效。
+- data URI 本地解析、`{"type":...}` 返回 hex、重定向链内 `Set-Cookie` 立即生效；
+- HTML 选择器引擎：`@CSS:`、默认 `class./tag./id./text./children`、`@` 链式选择器、`||/&&/%%` 组合、索引后缀与常见 jsoup CSS 伪类；`@XPath:`/`//` 显式报 `UNSUPPORTED_SELECTOR` 而非静默返回空；
+- `--flow` 支持 HTML 列表元素、`replaceRegex` 后处理、`nextContentUrl` 正文翻页（最多 3 页且不跟下一章）；
+- HMAC 参数顺序对齐 Legado，RSA 兼容 Node 24，`createAsymmetricCrypto` 支持 setter 风格，`createSign` 支持 SHA256withRSA 等签名校验；
+- 模板从零写源时自动识别裸 URL/JSON 与已带 `@js:` 的值，不再重复包装；新增 `bin/legado-forge.mjs` 统一命令入口与 `npm test`。
 
 ## 快速开始
 
@@ -57,16 +61,18 @@ node rule-debugger/bin/legado-debug.mjs \
 
 ## 环境
 
-- Node.js 20.11+（测试用到 `import.meta.dirname`；Node 24 已实测）。
+- Node.js 20.11+（测试用到 `import.meta.dirname`；Node 20/22/24 均支持）。
 - 调试器联网依赖系统 `curl`；`--offline` / `--cassette` 不需要。
-- 测试：`node --test rule-debugger/test/*.test.mjs`（Node 24 的 `node --test <dir>` 会把目录当文件执行，需用通配）。
+- 测试：`npm test` 或 `node --test rule-debugger/test/*.test.mjs`（Node 24 的 `node --test <dir>` 会把目录当文件执行，需用通配）。
+- 命令入口：`node bin/legado-forge.mjs <init|build|unbuild|scaffold|debug|test>`。
 
 ## 边界
 
-- 覆盖「单条规则 + 单步 URL 跟进 + 搜索→详情→目录→正文自动流转」；HTML/CSS/XPath 选择器引擎、发现页/登录/翻页流水线、WebView、Web UI 尚未提供。
-- 选择器规则会原样展示并提示跳过；JSON result 的裸字段按 JSONPath 求值，`##正则##替换` 对 JSON/JS 结果生效。
+- 覆盖「单条规则 + 单步 URL 跟进 + 搜索→详情→目录→正文自动流转」；HTML 选择器支持 `@CSS:` 与 Legado 默认语法子集，XPath 会明确报错；发现页、登录、多页目录、WebView、Web UI 尚未提供。
+- 不支持的 CSS 伪类或 XPath 会抛 `UNSUPPORTED_SELECTOR`，不会静默返回空；`--strict-api` 可让降级 API（`htmlFormat/t2s/s2t/验证码/WebView` 等）直接报错。
+- JSON result 的裸字段按 JSONPath 求值，`##正则##替换` 对 JSON/JS/HTML/纯文本结果生效。
 - `url,{...}` 请求选项在加 `--follow` 时按 `method/body/headers/charset/type` 应用；`retry/timeout` 仍不进入网络层。
-- `template` 不内置任何站点签名或凭据。
+- `template` 不内置任何站点签名或凭据；从零写源时 `searchUrl` / `exploreUrl` 的裸 URL、路径、`{{}}` 模板或 JSON 数组会自动按 raw 输出。
 
 ## 未完成的工作（规则解析与调试）
 
@@ -76,21 +82,21 @@ node rule-debugger/bin/legado-debug.mjs \
 
 | 能力 | 现状 | 待做 |
 |------|------|------|
-| CSS / Jsoup | 原样展示 + 警告 | `选择器@提取类型`、AND/OR 组合、`!` 排除、`@text/@href/@html/@ownText` |
-| XPath | 原样展示 + 警告 | `@XPath:` 规则与 `//`/`/` 表达式 |
-| 正则 | JSON/JS 结果执行 `##正则##替换` | HTML 选择器上的正则、`@` 正则后缀 |
+| CSS / Jsoup | `@CSS:`、`class./tag./id./text./children`、`@` 链、`||/&&/%%`、常见伪类（`:contains/:has/:not/:nth-*` 等）可用；`!` 排除索引有限支持 | 完整 Legado 索引区间 `[a:b:c]`、`!` 规则级排除、`@CSS:` 全量 jsoup 伪类 |
+| XPath | `@XPath:` / `//` / `/...` 显式报 `UNSUPPORTED_SELECTOR` | 接真实 XPath 引擎（建议可选依赖，不自研半成品） |
+| 正则 | JSON/JS/HTML/纯文本结果均执行 `##正则##替换`；`@` 正则后缀有限 | `replaceRegex` 的 JS 形态已支持；继续核对边界 |
 | JSONPath | `$.a.b` / 裸 `a.b` / `[n]` / `[*]` | 递归 `..`、切片 `[a:b]`、过滤 `[?()]`、`$..*` |
-| 内嵌规则 | `{{}}` 规则/JS 双分支求值；`@put`、`@get:` 生效 | 嵌套复杂表达式、`@get:` 之外的规则参数 |
-| 脚本 API | `java.getString/getStringList`（JSONPath + `##`） | `java.getStrRule`、CSS/XPath 求值 |
+| 内嵌规则 | `{{}}` 规则/JS 双分支求值；`@put`、`@get:` 生效；`{{@CSS:...}}` 可用 | 嵌套复杂表达式、`@get:` 之外的规则参数 |
+| 脚本 API | `java.getString/getStringList` 支持 JSONPath + HTML 引擎；`createSign` 已实现；HMAC/RSA 参数顺序对齐 | 完整 `Packages.*` 与 `getStrRule` |
 
 ### 流程调试
 
 | 能力 | 现状 | 待做 |
 |------|------|------|
-| 五环节串联 | `--flow` 自动跑 `searchUrl → bookList → bookinfo → toc → content`，`book/chapter` 上下文贯通 | 发现页、登录、翻页、`reverseToc` 排序 |
-| 字段规则喂参 | `--flow` 自动把选中书/章喂给字段规则；单步模式仍可手动 `--result` | 搜索结果全部字段的完整 SearchBook 语义（`checkKeyWord` 过滤等） |
+| 五环节串联 | `--flow` 自动跑 `searchUrl → bookList → bookinfo → toc → content`；HTML 列表按元素返回；`replaceRegex` 后处理 | 发现页、登录、`reverseToc` 排序、`checkKeyWord` 过滤 |
+| 字段规则喂参 | `--flow` 自动把选中书/章喂给字段规则；单步模式仍可手动 `--result` | 搜索结果全部字段的完整 SearchBook 语义 |
 | 发现页 | 只跑 `exploreUrl` 单步 | 解析分类行 → 跑对应 `bookList`，处理分页与多行聚合 |
-| `bookUrl/tocUrl` 链路 | `--flow` 自动解引用；`--follow` 可单步跟进 | `nextTocUrl` 多页目录、`nextContentUrl` 正文翻页 |
+| `bookUrl/tocUrl` 链路 | `--flow` 自动解引用；`nextContentUrl` 正文翻页已支持（最多 3 页，防跟下一章）；`--follow` 可单步跟进 | `nextTocUrl` 多页目录、完整分页配置 |
 | 登录链路 | 只执行 `loginUrl` / `loginUi` 单段 | `loginCheckJs` 触发、`getVerificationCode`、登录态在后续请求中回放 |
 
 ### 未完成的机制
@@ -98,7 +104,7 @@ node rule-debugger/bin/legado-debug.mjs \
 | 机制 | 现状 | 缺口 |
 |------|------|------|
 | 规则级请求选项 | `--follow` 应用 `method/body/headers/charset/type` | `retry/timeout` 仍未进入网络层 |
-| 选择器求值 | `java.getString/getStringList` 支持 JSONPath + `##` 正则 | CSS/XPath/HTML 抽取与 `java.getStrRule` 仍缺失 |
+| 选择器求值 | `java.getString/getStringList` 支持 JSONPath + HTML 引擎 + `##` 正则；XPath 显式报错 | `java.getStrRule` 与完整 Packages/XPath |
 | 五环节上下文 | `--flow` 自动选书/章并贯通 `book/chapter`；`--follow` 跟进单条 URL | 一次只跑选中的一本/一章，不批量迭代列表；不做 `reverseToc` 排序 |
 | 登录检查 | 只执行 `loginUrl` / `loginUi` | `loginCheckJs` 不触发，验证码与 WebView cookie 无回传 |
 | WebView / 浏览器 | `startBrowser` 记录型 no-op，`startBrowserAwait` 抛错 | 页面等待、JS 注入、cookie 回传、返回值缺失 |
@@ -112,7 +118,7 @@ node rule-debugger/bin/legado-debug.mjs \
 
 ### 调试体验
 
-- `--flow` 已支持「选中一条搜索结果 → 直接跑详情/目录/正文」；选择器引擎就绪后可支持 HTML 站点的列表/字段抽取。
+- `--flow` 已支持「选中一条搜索结果 → 直接跑详情/目录/正文」，HTML 站点可通过 `@CSS:`/默认选择器进入搜索结果与章节列表；仍只取选中的一本/一章。
 - `--watch` 规则热重载、断点/单步、变量快照对比。
 - 与 `scripts/legado-debug.py` 共用状态的显式开关（当前默认不写，避免互相污染）。
 - 编辑器集成（VSCode 任务/诊断）暂不在计划内。

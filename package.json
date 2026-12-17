@@ -1,0 +1,17 @@
+{
+  "name": "legado-source-forge",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Legado book source engineering template and offline rule debugger",
+  "bin": {
+    "legado-forge": "bin/legado-forge.mjs"
+  },
+  "scripts": {
+    "test": "node --test rule-debugger/test/*.test.mjs",
+    "debug": "node rule-debugger/bin/legado-debug.mjs",
+    "build": "node template/build.mjs",
+    "unbuild": "node template/unbuild.mjs",
+    "scaffold": "node template/scaffold.mjs"
+  }
+}

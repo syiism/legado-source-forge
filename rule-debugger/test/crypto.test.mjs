@@ -15,6 +15,7 @@ import {
   hmacBase64,
   createSymmetricCrypto,
   createAsymmetricCrypto,
+  createSign,
 } from '../lib/crypto.mjs';
 
 test('md5Encode / md5Encode16 对齐 JsEncodeUtils', () => {
@@ -42,15 +43,18 @@ test('digestHex / digestBase64 支持 sha256 与 md5_16', () => {
   assert.equal(digestHex('hello', 'md5_16'), md5Encode16('hello'));
 });
 
-test('HMAC 已知向量（RFC 4231 case 2）', () => {
+test('HMAC 已知向量（RFC 4231 case 2，Legado 参数顺序 data, algorithm, key）', () => {
   assert.equal(
-    hmacHex('HmacSHA256', 'Jefe', 'what do ya want for nothing?'),
+    hmacHex('what do ya want for nothing?', 'HmacSHA256', 'Jefe'),
     '5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843',
   );
   assert.equal(
-    hmacBase64('HmacSHA256', 'Jefe', 'what do ya want for nothing?'),
+    hmacBase64('what do ya want for nothing?', 'HmacSHA256', 'Jefe'),
     'W9zBRr9gdU5qBCQmCJV1x1oAPwidJzmDnexYuWTsOEM=',
   );
+  // 第一个参数是数据，不是算法名；按 Legado 书源写法调用不应把 algorithm 当数据。
+  assert.equal(hmacHex('data', 'HmacSHA256', 'key').length, 64);
+  assert.throws(() => hmacHex('key', 'data', 'HmacSHA256'), /Unknown digest algorithm/);
 });
 
 test('AES-128/ECB/NoPadding NIST SP 800-38A 向量', () => {
@@ -86,7 +90,7 @@ test('DES / 3DES 往返', () => {
   assert.equal(triple.decryptStr(triple.encryptBase64('book source')), 'book source');
 });
 
-test('RSA 公钥加密 / 私钥解密', () => {
+test('RSA 公钥加密 / 私钥解密（Node 24 PKCS#1 兼容）', () => {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
     publicKeyEncoding: { type: 'spki', format: 'pem' },
@@ -96,4 +100,34 @@ test('RSA 公钥加密 / 私钥解密', () => {
   const encoded = rsa.encryptBase64('secret payload');
   const decrypted = rsa.decryptBase64(encoded);
   assert.equal(Buffer.from(decrypted.map((b) => b & 255)).toString('utf8'), 'secret payload');
+  assert.equal(rsa.decryptStr(encoded), 'secret payload');
+});
+
+test('RSA setter 风格（Legado createAsymmetricCrypto(transformation)）', () => {
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  const rsa = createAsymmetricCrypto('RSA/ECB/PKCS1Padding');
+  assert.throws(() => rsa.encryptBase64('x'), /未设置/);
+  rsa.setPublicKey(publicKey).setPrivateKey(privateKey);
+  const encoded = rsa.encryptBase64('中文 payload');
+  assert.equal(rsa.decryptStr(encoded), '中文 payload');
+});
+
+test('createSign 支持 SHA256withRSA 签名与校验', () => {
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  const signer = createSign('SHA256withRSA');
+  signer.setPrivateKey(privateKey).setPublicKey(publicKey);
+  const data = 'sign me 中文';
+  const b64 = signer.signBase64(data);
+  assert.equal(signer.verifyBase64(data, b64), true);
+  assert.equal(signer.verifyBase64('tampered', b64), false);
+  assert.equal(signer.verifyHex(data, signer.signHex(data)), true);
+  assert.equal(signer.verify(data, signer.sign(data)), true);
 });

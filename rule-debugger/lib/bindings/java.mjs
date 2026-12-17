@@ -103,7 +103,9 @@ function makeResponse(res) {
 
 export function makeJavaBindings({ client, store, hooks, sourceApi, currentResult = () => '' }) {
   const onceWarn = new Set();
+  const strictApi = Boolean(hooks.strictApi);
   const warnOnce = (api, message) => {
+    if (strictApi) throw new UnsupportedApiError(api, message);
     if (onceWarn.has(api)) return;
     onceWarn.add(api);
     hooks.warn(message);
@@ -259,6 +261,10 @@ export function makeJavaBindings({ client, store, hooks, sourceApi, currentResul
     strToBytes: encodeBytes,
     bytesToStr: decodeBytes,
     encodeURI(str, enc = 'UTF-8') {
+      const label = normalizeCharset(enc) ?? 'utf-8';
+      if (label !== 'utf-8') {
+        throw new UnsupportedApiError('java.encodeURI', `离线只支持 UTF-8 编码，收到 ${enc}`);
+      }
       return encodeURIComponent(String(str))
         .replace(/[!'()~]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())
         .replace(/%20/g, '+');
