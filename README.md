@@ -22,6 +22,8 @@
 - `@js` 代码内的 `{{$.id}}`、模板内的规则/JS 双分支求值，`@put` / `@get:` 动作；
 - JSON result 下的裸字段 JSONPath（`data.books`、`title`、`book.author`）与 `##正则##替换`；
 - `java.get(key)` / `java.get(url, headers)` 重载，新增 `java.getString/getStringList`；
+- 联网改用 Node 内置 `http`/`https`（worker 线程同步封装），支持 `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`、`gzip`/`deflate`/`br` 自动解压、逐跳重定向与 `Set-Cookie` 回填，不依赖 `curl`；
+- 运行时绑定补齐 Cookie 具名 `getKey/getCookie`、`@get:{key}`，以及 `Packages.java.util.ArrayList`、`java.io.InputStreamReader/BufferedReader`、`URLConnection.getHeaderField`、`org.jsoup.Jsoup.parse`、`okio.ByteString` 等；
 - `--follow`：把规则返回的 `url,{options}` 按 `bookSourceUrl/baseUrl` 解析并发请求，响应体进入下一步；
 - `--flow`：自动串联搜索 → 详情 → 目录 → 正文，默认第 1 本搜索结果、第 1 章，可用 `--book-index` / `--chapter-index` 选择；
 - data URI 本地解析、`{"type":...}` 返回 hex、重定向链内 `Set-Cookie` 立即生效；
@@ -71,15 +73,17 @@ node rule-debugger/bin/legado-debug.mjs \
 
 ## 边界
 
-- 覆盖「单条规则 + 单步 URL 跟进 + 搜索→详情→目录→正文自动流转」；HTML 选择器支持 `@CSS:` 与 Legado 默认语法子集，XPath 会明确报错；发现页、登录、多页目录、WebView、Web UI 尚未提供。
+- 覆盖「单条规则 + 单步 URL 跟进 + 搜索→详情→目录→正文自动流转」；HTML 选择器支持 `@CSS:` 与 Legado 默认语法子集，XPath 会明确报错；发现页流水线、登录流水线、多页目录自动合并、WebView、Web UI 尚未提供。
 - 不支持的 CSS 伪类或 XPath 会抛 `UNSUPPORTED_SELECTOR`，不会静默返回空；`--strict-api` 可让降级 API（`htmlFormat/t2s/s2t/验证码/WebView` 等）直接报错。
 - JSON result 的裸字段按 JSONPath 求值，`##正则##替换` 对 JSON/JS/HTML/纯文本结果生效。
-- `url,{...}` 请求选项在加 `--follow` 时按 `method/body/headers/charset/type` 应用；`retry/timeout` 仍不进入网络层。
+- `url,{...}` 请求选项在加 `--follow` 时按 `method/body/headers/charset/type` 应用；规则选项 `retry/timeout` 尚未接入请求层，网络层使用默认单跳超时（默认 15s）。
 - `template` 不内置任何站点签名或凭据；从零写源时 `searchUrl` / `exploreUrl` 的裸 URL、路径、`{{}}` 模板或 JSON 数组会自动按 raw 输出。
 
-## 未完成的工作（规则解析与调试）
+## 剩余缺口（规则解析与调试）
 
-当前覆盖单条规则、单步 URL 跟进、五环节自动流转与常用运行时绑定；以下按「解析 → 流程 → 机制 → 体验」列出缺口，越靠前的越适合先做：
+> 下表的「现状」列列出当前已具备的能力，「待做 / 缺口」列才是尚未完成项；网络栈已切换为 Node 内置 `http`/`https`，不再依赖 curl。
+
+当前覆盖单条规则、单步 URL 跟进、五环节自动流转与常用运行时绑定；以下按「解析 → 流程 → 机制 → 体验」列出剩余缺口，越靠前的越适合先做：
 
 ### 规则解析
 
@@ -90,7 +94,7 @@ node rule-debugger/bin/legado-debug.mjs \
 | 正则 | JSON/JS/HTML/纯文本结果均执行 `##正则##替换`；`@` 正则后缀有限 | `replaceRegex` 的 JS 形态已支持；继续核对边界 |
 | JSONPath | `$.a.b` / 裸 `a.b` / `[n]` / `[*]` | 递归 `..`、切片 `[a:b]`、过滤 `[?()]`、`$..*` |
 | 内嵌规则 | `{{}}` 规则/JS 双分支求值；`@put`、`@get:` 生效；`{{@CSS:...}}` 可用 | 嵌套复杂表达式、`@get:` 之外的规则参数 |
-| 脚本 API | `java.getString/getStringList` 支持 JSONPath + HTML 引擎；`@get:{key}` 支持花括号；`createSign` 已实现；HMAC/RSA 参数顺序对齐；`Packages.java.security` 支持 EC `KeyPairGenerator/KeyFactory/Signature`、`javax.crypto.Mac`、`org.jsoup.Jsoup.parse`、`okio.ByteString` | 完整 `Packages.*` 与 `getStrRule` |
+| 脚本 API | `java.getString/getStringList` 支持 JSONPath + HTML 引擎；`@get:{key}` 支持花括号；`createSign` 已实现；HMAC/RSA/EC 签名、`javax.crypto.Mac`、`Cipher`（AES-ECB/CBC 等）、`java.util.ArrayList`、`java.io.InputStreamReader/BufferedReader`、`URLConnection.getHeaderField`、`org.jsoup.Jsoup.parse`、`okio.ByteString` 均可用 | 完整 `Packages.*` 与 `getStrRule` |
 
 ### 流程调试
 
@@ -102,18 +106,18 @@ node rule-debugger/bin/legado-debug.mjs \
 | `bookUrl/tocUrl` 链路 | `--flow` 自动解引用；`nextContentUrl` 正文翻页已支持（最多 3 页，防跟下一章）；`nextTocUrl` 按目录页求值并记入摘要；`--follow` 可单步跟进 | `nextTocUrl` 自动抓取并合并多页目录、完整分页配置 |
 | 登录链路 | 只执行 `loginUrl` / `loginUi` 单段 | `loginCheckJs` 触发、`getVerificationCode`、登录态在后续请求中回放 |
 
-### 未完成的机制
+### 机制能力与剩余缺口
 
 | 机制 | 现状 | 缺口 |
 |------|------|------|
-| 规则级请求选项 | `--follow` 应用 `method/body/headers/charset/type` | `retry/timeout` 仍未进入网络层 |
+| 规则级请求选项 | `--follow` 应用 `method/body/headers/charset/type`；网络层有默认单跳超时 | 规则选项中的 `retry/timeout` 尚未进入请求层 |
 | 选择器求值 | `java.getString/getStringList` 支持 JSONPath + HTML 引擎 + `##` 正则；XPath 显式报错 | `java.getStrRule` 与完整 Packages/XPath |
 | 五环节上下文 | `--flow` 自动选书/章并贯通 `book/chapter`；`--follow` 跟进单条 URL | 一次只跑选中的一本/一章，不批量迭代列表；不做 `reverseToc` 排序 |
 | 登录检查 | 只执行 `loginUrl` / `loginUi` | `loginCheckJs` 不触发，验证码与 WebView cookie 无回传 |
 | WebView / 浏览器 | `startBrowser` 记录型 no-op，`startBrowserAwait` 抛错 | 页面等待、JS 注入、cookie 回传、返回值缺失 |
-| 网络栈 | Node 内置 `http`/`https`（worker 同步调用），支持环境变量代理；data URI 本地解析，`type` → hex | 无 Cronet/TLS 指纹；`retry/timeout` 不生效 |
-| Cookie | 内存 jar + 显式文件；重定向链内 `Set-Cookie` 已回填 | 无 public suffix / 域名策略细化，跨运行依赖 `--cookie-jar` |
-| 缓存 / 变量 | 内存 TTL；raw 与 key 已同步 | 无磁盘缓存；默认不写 `--state`，跨进程与 python 驱动共享需显式指定 |
+| 网络高级特性 | **已完成** Node 内置 `http`/`https`（worker 同步调用）、环境变量代理、gzip/deflate/br、逐跳重定向、data URI 本地解析、`type` → hex；默认单跳超时 | 无 Cronet/TLS 指纹；规则级 `retry/timeout` 未应用 |
+| Cookie | 内存 jar + 显式文件；具名 `getKey/getCookie` 已支持；重定向链内 `Set-Cookie` 已回填 | 无 public suffix / 域名策略细化，跨运行依赖 `--cookie-jar` |
+| 缓存 / 变量 | 内存 TTL；raw 与 key 已同步；`--state` 可显式持久化变量/缓存（默认不写） | 未接入 Legado 原生缓存目录，跨进程默认不自动共享 |
 | Rhino 保真 | 已知差异见调试器 README | Java String 方法语义、`int` 溢出、`==` 隐式转换、跨线程 jsLib 竞态 |
 | cassette | 完整 URL 精确匹配 | 无易变参数归一化（`_rticket`、时间戳），签名 URL 易未命中 |
 | WebJs / 定时回调 | 不执行 | WebView 内的 `webJs` 轮询、`setTimeout` / Promise 链无法复现 |
