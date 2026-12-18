@@ -9,34 +9,34 @@
 ## 快速开始
 
 ```bash
-# 1. 取 searchUrl 的 JS 原子，产出带请求选项的 URL
-node rule-debugger/bin/legado-debug.mjs --project ../legado-work/work/光遇聚合 \
+# 1. 取 searchUrl 的 JS 原子，产出带请求选项的 URL（工程默认在 ./projects/）
+node rule-debugger/bin/legado-debug.mjs --project projects/光遇聚合 \
      --rule searchUrl --key 斗破苍穹
 
 # 1b. 直接跟进 searchUrl（相对 URL 用 bookSourceUrl 解析）并把响应交给 bookList
-node rule-debugger/bin/legado-debug.mjs --project ../legado-work/work/光遇聚合 \
+node rule-debugger/bin/legado-debug.mjs --project projects/光遇聚合 \
      --rule searchUrl --follow --key 斗破苍穹 --rule bookList
 
 # 1c. 五环节自动流转：默认第 1 本搜索结果、第 1 章
-node rule-debugger/bin/legado-debug.mjs --project ../legado-work/work/光遇聚合 \
+node rule-debugger/bin/legado-debug.mjs --project projects/光遇聚合 \
      --key 斗破苍穹 --flow --book-index 0 --chapter-index 0
 
 # 2. 大 jsLib 工程（24 万字符）加载 + exploreUrl 求值
-node rule-debugger/bin/legado-debug.mjs --project ../legado-work/work/stv \
+node rule-debugger/bin/legado-debug.mjs --project projects/stv \
      --rule exploreUrl --json --max-chars 500
 
 # 3. 不联网：给 bookList 喂 hex 编码的 result，用 cassette 回放上游响应
-node rule-debugger/bin/legado-debug.mjs --project ../legado-work/work/光遇聚合 \
+node rule-debugger/bin/legado-debug.mjs --project projects/光遇聚合 \
      --rule search.bookList \
      --result @rule-debugger/test/fixtures/gy-search.hex \
      --cassette rule-debugger/test/fixtures/gy-search.cassette.json
 
 # 4. 直接跑一段 JS，读上一步输出
-node rule-debugger/bin/legado-debug.mjs --source ../legado-work/work/stv/dist/STV.json \
+node rule-debugger/bin/legado-debug.mjs --source projects/stv/dist/STV.json \
      --js "java.md5Encode('abc')" --json
 ```
 
-> 上面用到的 `../legado-work` 是相邻的书源仓库（可选）。只想在本仓库内试跑时：
+> 书源工程默认放在本仓库 `./projects/`（已 gitignore）；上面只是示例，可按实际工程名替换。只想在本仓库内试跑时：
 
 ```bash
 node rule-debugger/bin/legado-debug.mjs \
@@ -183,12 +183,18 @@ node rule-debugger/bin/legado-debug.mjs [--source <dist.json> | --project <dir>]
 | 隐式全局 | jsLib 里未声明就赋值的新全局在设备上会因 `preventExtensions()` 失败，调试器不会拦截 |
 | 数值/相等 | 不模拟 Java `int` 溢出与 Rhino `==` 隐式转换 |
 | 并发 | 不模拟多线程共享 jsLib 全局的竞态 |
-| WebView / 字体 / 压缩包 / 下载 | `webView*`、`startBrowserAwait`、字体、`unzipFile`、`downloadFile` 抛 `UnsupportedApiError`；`startBrowser`/`startBrowserDp`/`openVideoPlayer` 记录型 no-op（警告一次，规则可继续返回正文 URL）；`getVerificationCode` 返空串并警告一次 |
+| WebView / 字体 / 压缩包 / 下载 | `webView*`、`startBrowserAwait`、字体、`unzipFile/unrarFile/un7zFile`、`downloadFile`、`cacheFile`、`importScript` 抛 `UnsupportedApiError`；`startBrowser`/`startBrowserDp`/`openVideoPlayer` 记录型 no-op（警告一次）；`getVerificationCode` 返空串并警告一次 |
 | `htmlFormat` / `t2s` / `s2t` | 透传原值 + 警告一次；`--strict-api` 下直接抛错 |
+| `java.encodeURI` / `strToBytes` | 仅支持 UTF-8；传入 GBK 等非 UTF-8 编码会显式抛 `UnsupportedApiError` |
+| 设备 / 配置类 API | `deviceID/androidId/getAppVariant/getReadBookConfig/getThemeMode/getThemeConfig` 为固定假值或空实现；`source.putConcurrent` 不限并发，`source.refresh*` 为 no-op |
+| `source.getHeaderMap` / `cache.*File` | 只解析静态 JSON header（`@js:` 动态 header 返回 `{}`）；`cache.getFile/putFile/deleteFile` 为空实现 |
 | 选择器 | HTML 选择器支持常用 `@CSS:`/默认语法与常见伪类；XPath、未实现伪类、完整 `!` 排除/区间索引会显式报错，不再静默返回空 |
 | `java.getString/getStringList` | 支持 JSONPath 子集 + HTML 引擎 + `##` 正则；XPath 显式报错；`java.getStrRule` 未实现 |
-| 请求选项 `retry` / `timeout` | 只解析不执行：网络层固定用 `--timeout`，不做自动重试 |
-| 五环节细节 | `--flow` 已支持 HTML 列表元素、`replaceRegex`、`nextContentUrl` 单章翻页（最多 3 页）、`nextTocUrl` 目录页求值回显；仍不复刻 `checkKeyWord` 过滤、`canReName` 保护、`reverseToc`/`-` 目录排序、`nextTocUrl` 自动抓取多页目录、`sourceRegex`/`webJs` 后处理与 `nextChapterUrl` 上下文；一次只跑选中的一本/一章 |
+| 请求选项 `retry` / `timeout` / `webView` | 只解析不执行：网络层固定用 `--timeout`，不做自动重试，也不切换 WebView |
+| 五环节细节 | `--flow` 已支持 HTML 列表元素、`replaceRegex`、`nextContentUrl` 单章翻页（最多 3 页）、`nextTocUrl` 目录页求值回显；仍不复刻 `checkKeyWord` 过滤、`canReName`/`downloadUrls`、`reverseToc`/`-` 目录排序、`nextTocUrl` 自动抓取多页目录、`sourceRegex`/`webJs`/`callBackJs` 后处理、`nextChapterUrl` 上下文；正文未执行 `title/subContent/imageStyle/payAction`，目录未执行 `formatJs/preUpdateJs` |
+| 评论 / 图片 | `ruleReview` 未接入 `--flow`（仅能单步）；`--flow` 不自动抓取封面/正文图片并应用 `imageDecode`/`coverDecodeJs`，漫画源只返回图片 HTML 标签 |
+| 登录 / 请求头 | `loginUrl`/`loginUi` 需显式单步；`loginCheckJs` 不自动触发；`loginHeader` 不自动并入请求头；`cookie.setKey` 为 no-op，`removeCookie(url,key)` 按名称全局删除 |
+| 网络 / cassette | 不支持 SOCKS/代理自动配置、自定义 CA/忽略证书、HTTP/2 与 Cronet/TLS 指纹；cassette 按 `method+URL+body` 匹配，不区分请求头，且二进制响应体回放会按文本重编码 |
 | 列表迭代 | `--flow` 只取第 N 条，不批量解析全部搜索结果或全部章节 |
 
 ### java.* 支持

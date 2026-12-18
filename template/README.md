@@ -15,8 +15,8 @@
 ## 一、快速开始
 
 ```bash
-cp -r template ../我的书源
-cd ../我的书源
+cp -r template projects/我的书源
+cd projects/我的书源
 
 # 1. 改元数据
 $EDITOR src/meta.json
@@ -43,8 +43,8 @@ node unbuild.mjs path/to/bookSource.json --verify
 也可以从 forge 仓库直接初始化：
 
 ```bash
-node bin/legado-forge.mjs init ../我的书源
-cd ../我的书源
+node bin/legado-forge.mjs init projects/我的书源
+cd projects/我的书源
 npm run scaffold -- --refresh
 npm run build
 ```
@@ -52,8 +52,8 @@ npm run build
 ### 轻量模式（推荐给简单小说源 / L1 工程）
 
 ```bash
-node bin/legado-forge.mjs init ../我的书源 --minimal
-cd ../我的书源
+node bin/legado-forge.mjs init projects/我的书源 --minimal
+cd projects/我的书源
 # 只编辑：
 #   src/meta.json
 #   src/shell/searchUrl.js
