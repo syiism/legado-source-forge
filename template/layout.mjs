@@ -21,6 +21,16 @@ export const WRAPPERS_FILE = 'src/wrappers.json';
 //   topOrder 非字母序工程的顶层键序；缺省 layout.TOP_KEYS
 export const BUILD_FILE = 'src/build.json';
 
+// 冒烟调试配置：smoke.mjs 读取，不参与书源产物
+export const DEBUG_FILE = 'src/debug.json';
+export const DEFAULT_DEBUG = {
+  keyword: '',
+  bookIndex: 0,
+  chapterIndex: 0,
+  offline: false,
+  strictApi: false,
+};
+
 export const TOP_KEYS = [
   'bookSourceComment', 'bookSourceGroup', 'bookSourceName', 'bookSourceType', 'bookSourceUrl',
   'bookUrlPattern', 'concurrentRate', 'coverDecodeJs', 'customButton', 'customOrder',

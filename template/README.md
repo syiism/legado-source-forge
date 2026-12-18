@@ -28,28 +28,74 @@ $EDITOR src/meta.json
 #    src/shell/searchUrl.js              → 可写 @js: 裸代码体、裸 URL 或 /path（从零写源自动识别 raw）
 #    src/shell/loginUi.js                → 登录界面 JS：末尾 JSON.stringify(res)
 
-# 3. 装配 + 语法门禁
-node build.mjs
-# → dist/我的书源.json（文件名为 bookSourceName）
+# 3. 装配 + 语法门禁 + 检查
+npm run build                         # 等同 node build.mjs
+npm run check                         # 类型/占位/兼容性/凭据扫描
 
-# 4. 可选：从成品书源反向拆解
+# 4. 可选：用调试器跑冒烟流程
+$EDITOR src/debug.json                # 填 keyword 等
+npm run smoke
+
+# 5. 可选：从成品书源反向拆解
 node unbuild.mjs path/to/bookSource.json --verify
 ```
 
-`node scaffold.mjs` 可随时补齐缺失的骨架文件（只创建、不覆盖已有内容）。
+也可以从 forge 仓库直接初始化：
+
+```bash
+node bin/legado-forge.mjs init ../我的书源
+cd ../我的书源
+npm run scaffold -- --refresh
+npm run build
+```
+
+### 轻量模式（推荐给简单小说源 / L1 工程）
+
+```bash
+node bin/legado-forge.mjs init ../我的书源 --minimal
+cd ../我的书源
+# 只编辑：
+#   src/meta.json
+#   src/shell/searchUrl.js
+#   src/rules/{search,bookinfo,toc,content}/index.mjs
+npm run build
+npm run check
+```
+
+`--minimal` 只生成：
+
+- 核心脚本：`build.mjs` / `layout.mjs` / `unbuild.mjs` / `scaffold.mjs` / `smoke.mjs` / `package.json` / `.gitignore`
+- `src/meta.json`、`src/build.json`、`src/shell/searchUrl.js`
+- `src/rules/{search,bookinfo,toc,content}/index.mjs`，只含 `text/both` 字段
+
+不会生成 `wrappers.json`、`jslib.js`、`optional/`、`explore/`、`review/`、空 `.js` 原子或 `debug.json`。以后需要完整能力时运行：
+
+```bash
+npm run scaffold -- --refresh
+```
+
+会补齐六组规则骨架、`wrappers.json`、`jsLib`、`optional/`、`debug.json` 等，并保留已有字段值。`build.mjs` 对缺失的规则组 `index.mjs` 按空模块处理。
+
+`node scaffold.mjs [--refresh]` 可随时补齐缺失的骨架文件（只创建、不覆盖已有内容）；`--refresh` 会向已有 `index.mjs` 追加缺失的 `text/both` 字段导出。
 
 ## 二、目录结构
 
 ```
 template/
+├── package.json      # 项目脚本：build / check / unbuild / scaffold / smoke
+├── .gitignore        # 忽略 dist/、node_modules/、src/secrets.local.json
 ├── layout.mjs        # 单一真源：规范键序 / 六组完整字段 / 缺省约定 / 顶层代码文件表
-├── build.mjs         # src → dist（跳过未启用字段 + 语法门禁 + --verify / --out / --no-gate）
-├── unbuild.mjs       # 成品 → src（包装形态记 wrappers.json，输出格式记 build.json）
-├── scaffold.mjs      # 补齐缺失骨架，不覆盖
+├── build.mjs         # src → dist（跳过未启用字段 + 语法门禁 + --check / --verify / --out / --no-gate）
+├── unbuild.mjs       # 成品 → src（支持多书源 --index / --list；输出格式记 build.json）
+├── scaffold.mjs      # 补齐缺失骨架，不覆盖；--refresh 追加缺失字段导出
+├── smoke.mjs         # 读取 src/debug.json，调用 rule-debugger --project . --flow
 ├── src/
 │   ├── meta.json     # 普通元字段（null = 不输出）
 │   ├── build.json    # 输出格式：file / indent / newline / topOrder / ruleOrder
-│   ├── jslib.js      # jsLib 裸代码（整体一个文件）
+│   ├── debug.json    # 冒烟配置：keyword / bookIndex / chapterIndex / offline / strictApi
+│   ├── jslib.js      # jsLib 裸代码（整体一个文件；也可改用 jslib/ 目录）
+│   ├── jslib/        # 可选：*.js 按文件名排序拼接（jslib.js 非占位时优先）
+│   ├── secrets.local.json # 可选：本地凭据，已被 .gitignore 忽略
 │   ├── wrappers.json # 包装模式清单（unbuild 生成；从零写源可保持 {}）
 │   ├── optional/     # coverDecodeJs.js / loginCheckJs.js（顶层纯 JS）
 │   ├── shell/        # searchUrl.js / exploreUrl.js / loginUrl.js / loginUi.js
@@ -72,7 +118,9 @@ Legado 导出通常是「字母序 + 2 空格缩进 + 末尾换行」，模板�
 |---|---|---|
 | `file` | 输出路径（相对工程根） | `dist/<bookSourceName>.json` |
 | `indent` | JSON 缩进空格数 | `2` |
+| `compact` | 输出单行紧凑 JSON（`unbuild` 自动探测） | `false` |
 | `newline` | 末尾是否补换行 | `true` |
+| `escapeSlash` | 字符串中的 `/` 输出为 `\/`（兼容 PHP `json_encode` 风格） | `false` |
 | `topOrder` | 顶层键序（非字母序时记录完整数组） | `layout.TOP_KEYS` |
 | `ruleOrder` | 单个规则对象的字段序（非字母序时按键记录） | 各组规范字段序 |
 
@@ -88,7 +136,7 @@ Legado 导出通常是「字母序 + 2 空格缩进 + 末尾换行」，模板�
 | 双形态字段（`bookList` / `chapterList` / `init` / `content`） | `<字段>.js` **或** `index.mjs` | 写了 `.js` 就按 `@js` 裸代码装配；否则取 `index.mjs` 里的完整规则文本（选择器 / JSONPath / 手写 `@js:`、`<js>` 串） |
 | 字符串字段（选择器 / JSONPath / URL） | `<组>/index.mjs` | `export const x = "…";`，保存**完整规则文本**（也可直接写 `"@js:\n…"`） |
 | 顶层 URL / 登录壳 | `src/shell/*` | searchUrl / exploreUrl 默认写 **`@js:` 裸代码体**；从零写源时也允许直接写裸 URL、`/path`、`{{}}` 模板或 JSON 数组，`build` 会自动按 raw 输出；已有 `@js:`/`<js>` 前缀会原样保留；`loginUrl` 写纯 JS 函数库；`loginUi` 写 JS 体 |
-| `bookSourceComment` / `header` | `src/shell/comment.txt` / `src/shell/header.js` | comment 纯文本原样；header 若为 JS 载荷写**裸代码体**，包装记入 `wrappers.json`（构建复原），纯 JSON / 裸值原样 |
+| `bookSourceComment` / `header` | `src/shell/comment.txt` / `src/shell/header.js` | comment 纯文本原样；header 若为 JS 载荷写**裸代码体**，包装记入 `wrappers.json`（构建复原）；从零编写时纯 JSON 原样输出、裸 JS 自动套 `@js:` |
 | `loginUi` | `src/shell/loginUi.js` | **`@js:` 体**，末尾返回 `JSON.stringify(res)`（syiism 范式）；固定 JSON 也在这里返回 |
 | 顶层纯 JS | `src/optional/*.js` | 裸代码 |
 
@@ -149,20 +197,28 @@ JSON.stringify(res);
 
 ```bash
 node scaffold.mjs                  # 补齐缺失骨架
+node scaffold.mjs --refresh        # 追加已有 index.mjs 缺失的字段导出
 node build.mjs                     # 装配 dist/<bookSourceName>.json（或 build.json.file）
+node build.mjs --check             # 额外做类型/占位/兼容性/凭据检查
 node build.mjs --out out.json      # 指定输出
 node build.mjs --verify ref.json   # 与目标逐字节比对
 node build.mjs --no-gate           # 跳过语法门禁（仅用于复现带语法错误的原始成品）
 node unbuild.mjs src.json          # 反向拆解
 node unbuild.mjs src.json --verify # 拆完立即回环
+node unbuild.mjs sources.json --list        # 列出多书源条目
+node unbuild.mjs sources.json --index 1     # 拆解第 2 个书源
+npm run smoke                      # 按 src/debug.json 跑调试器五环节流程
 ```
 
 门禁：
 
-1. **语法**：jsLib、顶层纯 JS、登录壳代码、全部已启用规则代码体逐个 `new Function` 编译（不执行）；`loginUi.js` 同样编译；`loginUrl` 为裸 URL 时跳过。裸选择器字段不编译。
-2. **包装**：`@js:` / `<js>…</js>` / 裸值三种形态由 `wrappers.json` + layout 默认值复原。
-3. **键序**：顶层与规则字段按 `build.json` 的 `topOrder` / `ruleOrder` 输出；未记录时用 Legado 字母序。`build` 会断言实际键序与预期完全一致。
-4. **回环**：`unbuild` 接受任意顶层键序、2~N 空格缩进、有/无尾换行，并把差异记入 `build.json`；`--verify` 只比较产物字节，不再要求输入是规范导出格式。
+1. **语法**：jsLib、顶层纯 JS、登录壳代码、全部已启用规则代码体逐个 `new Function` 编译（不执行）；`loginUi.js` 同样编译；`loginUrl` 为裸 URL 时跳过。裸选择器字段不编译。`both` / `code` 的 `.js` 文件若为空或仅注释，视为未启用。
+2. **包装**：`@js:` / `<js>…</js>` / 裸值三种形态由 `wrappers.json` + layout 默认值复原；`header` 从零编写时 JSON 原样输出、裸 JS 自动套 `@js:`。
+3. **键序**：顶层与规则字段按 `build.json` 的 `topOrder` / `ruleOrder` 输出；未记录时用 Legado 字母序。`build` 会校验 `topOrder` 无重复、无未登记字段。
+4. **回环**：`unbuild` 接受任意顶层键序、单行紧凑/2~N 空格缩进、有/无尾换行、转义斜杠 `\/`，并把差异记入 `build.json`；每次拆解会清理过期 `file` / `ruleOrder` 配置。`--verify` 只比较产物字节；多书源输入需 `--index` 选择并跳过整文件回环。
+5. **检查（`--check`）**：校验 `meta.json` 字段类型/范围、发布占位值、规则完整性、疑似硬编码凭据、残留占位符；对箭头函数、`let/const`、模板字符串、可选链等可能不受旧版 Rhino 支持的语法给出 warning（不阻断）。
+6. **占位注入**：构建期支持 `{{ENV:变量名}}` 与 `{{SECRET:键名}}`；`SECRET` 从 `src/secrets.local.json` 读取，缺失时构建失败，`src/secrets.local.json` 默认不入库。
+7. **jsLib 拆分**：`src/jslib.js` 非占位时优先；否则拼接 `src/jslib/*.js`（按文件名排序，必要时自动补换行）。
 
 ## 六、模板自检
 
@@ -188,7 +244,8 @@ node unbuild.mjs src.json --verify # 拆完立即回环
 
 ## 七、注意事项
 
-1. 模板不内置任何站点签名/凭据；真实源请把设备常量、Cookie 放进 `src/jslib.js` 或 `src/meta.json` 的 `header`，并注意分发前脱敏。
-2. `jsLib` 为整体文件；若需要按行分段维护，按文首的 `CORE` / `CONTENT` 约定扩展 `layout.mjs`、`build.mjs`、`unbuild.mjs`。
+1. 模板不内置任何站点签名/凭据；真实源请把设备常量、Cookie 放进 `src/jslib.js` / `src/jslib/` 或 `src/meta.json` 的 `header`，发布前脱敏或改用 `{{ENV:...}}` / `{{SECRET:...}}` 注入。
+2. `jsLib` 可用单文件 `src/jslib.js` 或目录 `src/jslib/*.js`（按文件名排序拼接）；需要按行分段维护时，仍可按文首的 `CORE` / `CONTENT` 约定扩展 `layout.mjs`、`build.mjs`、`unbuild.mjs`。
 3. `unbuild` 会清空 `src/{shell,optional,rules}` 并按输入重建；不要把手工改动留在这三个目录外又期望它保留。
-4. 发布前改 `lastUpdateTime`（`src/meta.json`），`bookSourceName` 决定产物文件名。
+4. 发布前改 `lastUpdateTime`（`src/meta.json`），`bookSourceName` 决定产物文件名；`npm run check` 会提示占位值、疑似凭据与 Rhino 语法风险。
+5. `src/debug.json` 只用于 `npm run smoke`；`smoke.mjs` 默认寻找相邻的 `legado-source-forge/rule-debugger`，也可通过 `LEGADO_FORGE_HOME` 或 `LEGADO_DEBUGGER` 指定。

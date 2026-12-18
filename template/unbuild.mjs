@@ -1,6 +1,8 @@
 // unbuild.mjs · 把成品书源反向拆进 src/
-// 用法：node unbuild.mjs <书源.json> [--verify]
-//   --verify：拆完立即装配并与输入逐字节比对（要求输入是 Legado 导出格式：字母序 + 2 空格缩进）
+// 用法：node unbuild.mjs <书源.json> [--verify] [--index <n>] [--list]
+//   --verify      拆完立即装配并与输入逐字节比对（多书源输入跳过逐字节回环，仅构建选中书源）
+//   --index <n>   多书源数组时选择第 n 个（从 0 开始）
+//   --list        只列出多书源数组条目，不拆解
 // 原则：只搬运不改写；包装形态（@js: / <js>…</js> + 尾部选择器 / 裸值）记入 src/wrappers.json。
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -14,16 +16,46 @@ import {
 
 const B = fileURLToPath(new URL('.', import.meta.url));
 const args = argv.slice(2);
-const srcPath = args.find((a) => !a.startsWith('--'));
-if (!srcPath) { console.error('用法：node unbuild.mjs <书源.json> [--verify]'); exit(2); }
-const doVerify = args.includes('--verify');
-const rawText = readFileSync(srcPath, 'utf8');
-const parsed = JSON.parse(rawText);
-if (!Array.isArray(parsed) || parsed.length !== 1) { console.error('✘ 仅支持单书源数组'); exit(1); }
-const book = parsed[0];
 
 function fail(msg) { console.error('✘ ' + msg); exit(1); }
 function assert(ok, msg) { if (!ok) fail(msg); }
+
+let srcPath = null;
+let index = 0;
+let indexProvided = false;
+let doVerify = false;
+let listOnly = false;
+for (let i = 0; i < args.length; i += 1) {
+  const a = args[i];
+  if (a === '--verify') doVerify = true;
+  else if (a === '--list') listOnly = true;
+  else if (a === '--index') {
+    indexProvided = true;
+    index = Number(args[++i]);
+  } else if (a.startsWith('--index=')) {
+    indexProvided = true;
+    index = Number(a.slice('--index='.length));
+  } else if (a.startsWith('--')) fail('未知参数 ' + a);
+  else if (srcPath === null) srcPath = a;
+  else fail('多余参数 ' + a);
+}
+if (!srcPath) { console.error('用法：node unbuild.mjs <书源.json> [--verify] [--index <n>] [--list]'); exit(2); }
+const rawText = readFileSync(srcPath, 'utf8');
+const parsed = JSON.parse(rawText);
+if (!Array.isArray(parsed) || parsed.length === 0) fail('仅支持非空书源数组');
+if (listOnly) {
+  parsed.forEach((item, i) => {
+    console.log(`${i}\t${item.bookSourceName ?? ''}\t${item.bookSourceUrl ?? ''}`);
+  });
+  exit(0);
+}
+if (parsed.length > 1 && !indexProvided) {
+  fail(`输入包含 ${parsed.length} 个书源，请用 --index <0..${parsed.length - 1}> 选择，或先 --list 查看`);
+}
+if (!Number.isInteger(index) || index < 0 || index >= parsed.length) {
+  fail(`--index 超出范围: ${index}（共 ${parsed.length} 个）`);
+}
+const book = parsed[index];
 
 // ---- 0. 顶层字段集合必须与规范一致（顺序可不同，用于保留非规范序工程） ----
 const inputKeys = Object.keys(book);
@@ -36,20 +68,48 @@ for (const k of inputKeys) assert(TOP_KEYS.includes(k), '未登记的顶层字�
 
 // ---- 0b. 探测输出格式并写 src/build.json（保留人工配置的 file/indent 等） ----
 // 缩进取全文最小正缩进：数组元素层级固定比键多一层，按首行键判断会误判
+const compact = !rawText.includes('\n');
 const leading = rawText.split('\n').slice(1)
   .map((line) => (line.match(/^( +)/) || [null, ''])[1].length)
   .filter((n) => n > 0);
-const indent = leading.length ? Math.min(...leading) : 2;
+const indent = compact ? 2 : (leading.length ? Math.min(...leading) : 2);
 const newline = rawText.endsWith('\n');
+function detectSlashEscape(text) {
+  let inString = false;
+  let escaped = false;
+  let escapedSlash = false;
+  let plainSlash = false;
+  for (const ch of text) {
+    if (!inString) {
+      if (ch === '"') inString = true;
+      continue;
+    }
+    if (escaped) {
+      if (ch === '/') escapedSlash = true;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') escaped = true;
+    else if (ch === '"') inString = false;
+    else if (ch === '/') plainSlash = true;
+  }
+  return escapedSlash && !plainSlash;
+}
 let cfg = {};
 if (existsSync(B + BUILD_FILE)) {
   try { cfg = JSON.parse(readFileSync(B + BUILD_FILE, 'utf8')); } catch (e) { cfg = {}; }
 }
-if (indent === 2) delete cfg.indent; else cfg.indent = indent;
+if (indent === 2 || compact) delete cfg.indent; else cfg.indent = indent;
+if (compact) cfg.compact = true; else delete cfg.compact;
 if (newline) delete cfg.newline; else cfg.newline = false;
-if (inputKeys.join(',') === canonicalKeys.join(',')) delete cfg.topOrder; else cfg.topOrder = inputKeys;
+if (detectSlashEscape(rawText)) cfg.escapeSlash = true; else delete cfg.escapeSlash;
+if (inputKeys.join(',') === canonicalKeys.join(',')) delete cfg.topOrder;
+else cfg.topOrder = inputKeys.concat(TOP_KEYS.filter((k) => !inputKeys.includes(k)));
 const rel = relative(B, resolve(srcPath));
-if (rel && !rel.startsWith('..') && !isAbsolute(rel)) cfg.file = rel;
+if (parsed.length === 1 && rel && !rel.startsWith('..') && !isAbsolute(rel)) cfg.file = rel;
+else delete cfg.file;
+// 字段序由本次输入决定，先清空旧的 ruleOrder，避免残留过期配置
+delete cfg.ruleOrder;
 
 // ---- 1. 清空生成目录（meta.json / build.json 也重写） ----
 for (const d of ['shell', 'optional', 'rules']) {
@@ -171,10 +231,16 @@ if (cfg.ruleOrder && !Object.keys(cfg.ruleOrder).length) delete cfg.ruleOrder;
 writeFileSync(B + BUILD_FILE, JSON.stringify(cfg, null, 2) + '\n');
 
 // ---- 8. 汇总 + 可选回环 ----
+if (parsed.length > 1) console.log('从 ' + parsed.length + ' 个书源中选择第 ' + index + ' 个：' + (book.bookSourceName ?? ''));
 console.log('拆出 ' + inputKeys.length + ' 个顶层字段；包装条目 ' + Object.keys(wrappers).length);
 console.log('  build.json: ' + (Object.keys(cfg).length ? JSON.stringify(cfg) : '默认（2 空格 + 尾换行 + 字母序）'));
 for (const g of RULES) {
   const n = g.fields.filter((f) => f.kind === 'code').length;
   console.log('  ' + g.key.padEnd(12) + g.fields.length + ' 字段（' + n + ' 个 .js）');
 }
-execFileSync(process.execPath, [B + 'build.mjs', ...(doVerify ? ['--verify', srcPath] : [])], { stdio: 'inherit' });
+if (parsed.length === 1) {
+  execFileSync(process.execPath, [B + 'build.mjs', ...(doVerify ? ['--verify', srcPath] : [])], { stdio: 'inherit' });
+} else {
+  execFileSync(process.execPath, [B + 'build.mjs'], { stdio: 'inherit' });
+  if (doVerify) console.log('ℹ 多书源输入：已构建选中书源，跳过整文件逐字节回环');
+}

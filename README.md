@@ -28,7 +28,9 @@
 - HTML 选择器引擎：`@CSS:`、默认 `class./tag./id./text./children`、`@` 链式选择器、`||/&&/%%` 组合、索引后缀与常见 jsoup CSS 伪类；`@XPath:`/`//` 显式报 `UNSUPPORTED_SELECTOR` 而非静默返回空；
 - `--flow` 支持 HTML 列表元素、`replaceRegex` 后处理、`nextContentUrl` 正文翻页（最多 3 页且不跟下一章）；
 - HMAC 参数顺序对齐 Legado，RSA 兼容 Node 24，`createAsymmetricCrypto` 支持 setter 风格，`createSign` 支持 SHA256withRSA 等签名校验；
-- 模板从零写源时自动识别裸 URL/JSON 与已带 `@js:` 的值，不再重复包装；新增 `bin/legado-forge.mjs` 统一命令入口与 `npm test`。
+- 模板从零写源时自动识别裸 URL/JSON 与已带 `@js:` 的值，不再重复包装；解析后的 `.js` 原子若仅含注释视为未启用；`header` 支持 JSON 原样与裸 JS 自动 `@js:`。
+- 模板新增 `build --check`（meta 类型/范围、占位值、规则完整性、疑似凭据、Rhino 语法 warning）；`unbuild` 支持多书源 `--list` / `--index`、紧凑单行 JSON 与 `\/` 转义格式回环，并清理过期 `build.json` 配置；`scaffold --refresh` 追加缺失字段；`jsLib` 可按 `src/jslib/*.js` 排序拼接；支持 `{{ENV:...}}` / `{{SECRET:...}}` 构建期注入与 `npm run smoke` 冒烟入口。
+- `bin/legado-forge.mjs` 补齐 `init`（完整工程或 `--minimal` 轻量工程）与 `build/unbuild/scaffold --project <dir>` 工程作用域，不再误构建仓库内模板；轻量工程只含四组常用规则字段，之后可用 `scaffold --refresh` 扩展为完整骨架。
 
 ## 快速开始
 
@@ -64,7 +66,8 @@ node rule-debugger/bin/legado-debug.mjs \
 - Node.js 20.11+（测试用到 `import.meta.dirname`；Node 20/22/24 均支持）。
 - 调试器联网使用 Node 内置 `http`/`https`（worker 线程同步封装），支持 `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` 环境变量代理，不依赖系统 `curl`；`--offline` / `--cassette` 不触网。
 - 测试：`npm test` 或 `node --test rule-debugger/test/*.test.mjs`（Node 24 的 `node --test <dir>` 会把目录当文件执行，需用通配）。
-- 命令入口：`node bin/legado-forge.mjs <init|build|unbuild|scaffold|debug|test>`。
+- 命令入口：`node bin/legado-forge.mjs <init|build|unbuild|scaffold|debug|test>`；`init <dir> [--minimal]` 支持轻量工程；`build/unbuild/scaffold` 默认操作当前含 `src/` 的工程，也可用 `--project <dir>` 指定，未指定且当前目录无工程时回退仓库内 `template/`。
+- 模板工程脚本：`npm run build / check / unbuild / scaffold / smoke`；`src/debug.json` 配置冒烟关键词/索引，`smoke.mjs` 可经 `LEGADO_FORGE_HOME` 或 `LEGADO_DEBUGGER` 定位调试器。
 
 ## 边界
 

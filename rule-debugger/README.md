@@ -253,7 +253,7 @@ node rule-debugger/bin/legado-debug.mjs [--source <dist.json> | --project <dir>]
 node --test rule-debugger/test/*.test.mjs
 ```
 
-Node 24 的 `node --test <dir>` 会把目录当 glob 命中再当文件执行，需用上面的通配写法。当前 111 条测试（`npm test` 为准），新增覆盖：HTML 选择器（`@CSS:`/默认语法/伪类/组合器/实体/未闭合标签/XPath 显式报错/列表项裸 `text`/`href`）、HTML `--flow`（列表元素、`replaceRegex`、`nextContentUrl` 翻页、`nextTocUrl` 目录页求值）、HMAC Legado 参数顺序、RSA setter 风格与 Node 24 兼容、`createSign`、模板裸 URL/@js 自动包装、Node `http`/`https` 网络栈（重定向、POST、gzip 解压、超时、代理与 Cookie 具名键）、EC 密钥/签名与 `Mac`、`okio.ByteString`、`org.jsoup.Jsoup`、`@get:{key}`、`ArrayList`/`BufferedReader`/`getHeaderField`。
+Node 24 的 `node --test <dir>` 会把目录当 glob 命中再当文件执行，需用上面的通配写法。当前 120 条测试（`npm test` 为准），新增覆盖：HTML 选择器（`@CSS:`/默认语法/伪类/组合器/实体/未闭合标签/XPath 显式报错/列表项裸 `text`/`href`）、HTML `--flow`（列表元素、`replaceRegex`、`nextContentUrl` 翻页、`nextTocUrl` 目录页求值）、HMAC Legado 参数顺序、RSA setter 风格与 Node 24 兼容、`createSign`、模板裸 URL/@js 自动包装/`--check`/`--refresh`/多书源 `unbuild`/紧凑 JSON+转义斜杠回环/`header` 自动包装/`jsLib` 目录拼接/`ENV`+`SECRET` 注入/CLI `--project`/`init --minimal`、Node `http`/`https` 网络栈（重定向、POST、gzip 解压、超时、代理与 Cookie 具名键）、EC 密钥/签名与 `Mac`、`okio.ByteString`、`org.jsoup.Jsoup`、`@get:{key}`、`ArrayList`/`BufferedReader`/`getHeaderField`。
 
 ## 安全提示
 

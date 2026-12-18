@@ -1,0 +1,12 @@
+{
+  "name": "legado-book-source",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs --check",
+    "unbuild": "node unbuild.mjs",
+    "scaffold": "node scaffold.mjs",
+    "smoke": "node smoke.mjs"
+  }
+}
