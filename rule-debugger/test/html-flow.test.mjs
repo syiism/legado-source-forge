@@ -43,6 +43,7 @@ test('HTML 书源 --flow：@CSS:/默认选择器、HTML 列表、replaceRegex', 
       chapterList: 'class.chapter',
       chapterName: 'tag.a@text',
       chapterUrl: 'tag.a@href',
+      nextTocUrl: '@CSS:.next-page@href',
     },
     ruleContent: {
       content: '@CSS:#content@html',
@@ -58,7 +59,7 @@ test('HTML 书源 --flow：@CSS:/默认选择器、HTML 列表、replaceRegex', 
     v: 1,
     entries: [
       entry(searchUrl, '<div class="book-item"><a class="book-title" href="/book/1">示例书</a><span class="book-author">作者：作者甲</span><img class="book-cover" data-src="/cover.jpg"></div>'),
-      entry(detailUrl, '<h1 class="book-name">示例书</h1><div class="chapter"><a href="/chapter/1">第一章</a></div>'),
+      entry(detailUrl, '<h1 class="book-name">示例书</h1><div class="chapter"><a href="/chapter/1">第一章</a></div><a class="next-page" href="https://html.test/toc/2">下一页</a>'),
       entry(chapterUrl, '<div id="content"><p>正文第一段</p><div class="ad">广告</div><script>taint()</script></div>'),
     ],
   }, null, 2));
@@ -72,6 +73,7 @@ test('HTML 书源 --flow：@CSS:/默认选择器、HTML 列表、replaceRegex', 
   assert.equal(report.ok, true);
   assert.equal(report.flow.book.name, '示例书');
   assert.equal(report.flow.chapter.title, '第一章');
+  assert.equal(report.flow.toc.nextTocUrl, 'https://html.test/toc/2');
   assert.equal(report.flow.content.chars > 0, true);
   const contentStep = report.steps.find((s) => s.label === 'ruleContent.content');
   assert.match(contentStep.result.text, /正文第一段/);

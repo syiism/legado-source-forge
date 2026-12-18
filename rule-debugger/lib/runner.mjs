@@ -89,9 +89,15 @@ function applyRuleSuffix(value, suffix) {
   return { applied: false, info };
 }
 
+function parseGetKey(rule) {
+  let key = String(rule ?? '').trim().slice(5).trim();
+  if (key.startsWith('{') && key.endsWith('}')) key = key.slice(1, -1).trim();
+  return key;
+}
+
 function evaluatePlainRule(value, rule, store) {
   const text = String(rule ?? '').trim();
-  if (text.startsWith('@get:')) return { value: store.get(text.slice(5).trim()), matched: true };
+  if (text.startsWith('@get:')) return { value: store.get(parseGetKey(text)), matched: true };
   const _jp = text.match(/^@json:/i);
   if (_jp) {
     const _path = text.slice(_jp[0].length);
@@ -410,7 +416,7 @@ export function run(config) {
 
         const resolveInner = (expr) => {
           const text = String(expr).trim();
-          if (text.startsWith('@get:')) return store.get(text.slice(5).trim());
+          if (text.startsWith('@get:')) return store.get(parseGetKey(text));
           if (text.startsWith('@js:')) return sandbox.runExpression(text.slice(4));
           if (text.startsWith('@Json:')) return evaluateRuleString(resultInput, text.slice(6));
           if (text.startsWith('@json:')) return evaluateRuleString(resultInput, text.slice(6));
@@ -721,13 +727,19 @@ export function run(config) {
 
       const chapterFields = [
         ['chapterName', 'title'], ['chapterUrl', 'url'], ['updateTime', 'updateTime'],
-        ['isVolume', 'isVolume'], ['isVip', 'isVip'], ['isPay', 'isPay'], ['nextTocUrl', 'nextTocUrl'],
+        ['isVolume', 'isVolume'], ['isVip', 'isVip'], ['isPay', 'isPay'],
       ];
       for (const [field, prop] of chapterFields) {
         if (!hasRule('ruleToc', field)) continue;
         stage = `toc.${field}`;
         runOne(ruleStep(`toc.${field}`, chapterText, tocBase));
         if (flowChain !== '') chapter[prop] = flowChain;
+      }
+      // nextTocUrl 是目录页级规则（取下一页目录 URL），不是章节项规则。
+      if (hasRule('ruleToc', 'nextTocUrl')) {
+        stage = 'toc.nextTocUrl';
+        runOne(ruleStep('toc.nextTocUrl', tocBody, tocBase));
+        if (flowChain !== '') summary.toc.nextTocUrl = flowChain;
       }
       if (!chapter.url) {
         if (pickedChapter && typeof pickedChapter === 'object' && pickedChapter.url) chapter.url = String(pickedChapter.url);

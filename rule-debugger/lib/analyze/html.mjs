@@ -974,6 +974,25 @@ function selectNodesFromRule(rootNode, rule) {
 
 export function parseDocument(html) { return parseHtml(String(html ?? '')); }
 
+// 供 Packages.org.jsoup.Jsoup.parse 使用的最小文档包装：支持 select/size/get/first/attr/text/html。
+export function parseJsoupDocument(html) {
+  const root = parseHtml(String(html ?? ''));
+  return {
+    select(selector) {
+      return selectNodesFromRule(root, selector);
+    },
+    text() {
+      return new Element(root).text();
+    },
+    html() {
+      return (root.children || []).map(renderNode).join('');
+    },
+    outerHtml() {
+      return this.html();
+    },
+  };
+}
+
 export function selectIn(html, selector) {
   const root = parseDocument(html);
   return selectNodesFromRule(root, selector);
@@ -1022,15 +1041,50 @@ function applyAttr(el, directive) {
   return el.attr(d);
 }
 
+const CURRENT_TEXT_DIRECTIVES = new Set([
+  'text', 'textnodes', 'owntext', 'html', 'innerhtml', 'outerhtml', 'all',
+]);
+
+// Legado 对列表项（Element）求值字符串规则时，最后一个 `@` 段或唯一一段是
+// text/textNodes/ownText/html/all，或任意属性名（如 href/src/content）。
+function currentElements(rootNode) {
+  const top = (rootNode.children || []).filter((child) => child.type === 'element');
+  if (rootNode.type === 'root' && top.length === 1 && top[0].tag !== 'html') {
+    return [new Element(top[0])];
+  }
+  return [new Element(rootNode)];
+}
+
 function evaluateSingleOnRoot(root, rule, all) {
   let text = String(rule ?? '').trim();
   if (!text) return all ? [] : '';
   if (/^@XPath:/i.test(text) || text.startsWith('//') || /^\/[A-Za-z*@]/.test(text)) {
     throw new UnsupportedSelectorError(rule, `离线调试器暂不支持 XPath 规则：${rule}（请改用 @CSS: 或默认选择器）`);
   }
-  if (/^@CSS:/i.test(text)) text = text.slice(5).trim();
-  else if (text.startsWith('@')) text = text.replace(/^@+/, '');
+  let cssPrefixed = false;
+  if (/^@CSS:/i.test(text)) {
+    cssPrefixed = true;
+    text = text.slice(5).trim();
+  } else if (text.startsWith('@')) {
+    text = text.replace(/^@+/, '');
+  }
   const { selector, attr } = splitSelectorAttr(text);
+  if (!attr && !cssPrefixed && selector) {
+    const lower = selector.toLowerCase();
+    if (CURRENT_TEXT_DIRECTIVES.has(lower)) {
+      const values = currentElements(root).map((el) => applyAttr(el, lower));
+      if (all) return values;
+      return values.find((value) => value !== '') ?? '';
+    }
+    if (/^[A-Za-z_:][\w:.-]*$/.test(selector)) {
+      const els = currentElements(root);
+      if (els.some((el) => el.hasAttr(selector))) {
+        const values = els.map((el) => el.attr(selector));
+        if (all) return values;
+        return values.find((value) => value !== '') ?? '';
+      }
+    }
+  }
   const els = selectNodesFromRule(root, selector);
   if (all) return Array.from(els, (el) => applyAttr(el, attr));
   if (!els.size()) return '';

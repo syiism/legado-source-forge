@@ -1,7 +1,4 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { Worker, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
 import { decodeBody, detectCharset } from './charset.mjs';
 
 export class NetworkError extends Error {
@@ -25,15 +22,9 @@ function normalizeHeaders(headers) {
   return { ...headers };
 }
 
-function lowerKeys(headers) {
-  const out = {};
-  for (const [k, v] of Object.entries(headers ?? {})) out[k.toLowerCase()] = v;
-  return out;
-}
-
-// curl 需要非 ASCII 查询参数已百分号编码；但不能把 URL 里已有的 %XX 再编码成 %25XX。
+// 发送前需要把非 ASCII 字符百分号编码，但不能把 URL 里已有的 %XX 再编码成 %25XX。
 // 按合法转义切片：转义段原样保留，其余段交给 encodeURI。
-export function encodeUrlForCurl(url) {
+export function encodeUrlForRequest(url) {
   return String(url)
     .split(/(%[0-9A-Fa-f]{2})/g)
     .map((part, index) => (index % 2 === 1 ? part : encodeURI(part)))
@@ -79,16 +70,58 @@ export class HttpClient {
     this.defaultHeaders = normalizeHeaders(defaultHeaders);
     this.charset = charset;
     this.onCall = onCall;
-    this.tmpDir = null;
-    this.headerSeq = 0;
+    this.worker = null;
+    this.workerPort = null;
   }
 
-  headerFileOnce() {
-    if (!this.tmpDir) {
-      this.tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'legado-debug-'));
+  ensureWorker() {
+    if (this.worker) return;
+    const { port1, port2 } = new MessageChannel();
+    const worker = new Worker(new URL('./node-request-worker.mjs', import.meta.url), {
+      workerData: { port: port2 },
+      transferList: [port2],
+    });
+    worker.unref();
+    port1.unref?.();
+    this.worker = worker;
+    this.workerPort = port1;
+  }
+
+  resetWorker() {
+    try {
+      this.worker?.terminate();
+    } catch {}
+    try {
+      this.workerPort?.close();
+    } catch {}
+    this.worker = null;
+    this.workerPort = null;
+  }
+
+  syncNodeRequest(method, url, headers, body, timeout) {
+    this.ensureWorker();
+    const control = new SharedArrayBuffer(4);
+    const flag = new Int32Array(control);
+    this.workerPort.postMessage({ method, url, headers, body, timeout, control });
+    // worker 内部按 timeout 主动中止；这里多留出启动与 IPC 余量。
+    const waitMs = Math.max(1, timeout) + 2000;
+    const waited = Atomics.wait(flag, 0, 0, waitMs);
+    const received = receiveMessageOnPort(this.workerPort);
+    if (!received) {
+      this.resetWorker();
+      const code = waited === 'timed-out' ? 'TIMEOUT' : 'NETWORK';
+      throw new NetworkError(code, `请求超时（${timeout}ms）：${method} ${url}`, url);
     }
-    this.headerSeq += 1;
-    return path.join(this.tmpDir, `headers-${this.headerSeq}.txt`);
+    const response = received.message;
+    if (!response.ok) {
+      throw new NetworkError(response.error?.code || 'NETWORK', response.error?.message || '网络请求失败', url);
+    }
+    return {
+      status: response.status,
+      headers: response.headers ?? {},
+      setCookie: response.setCookie ?? [],
+      body: Buffer.from(response.body),
+    };
   }
 
   mergedHeaders(headers, url) {
@@ -170,7 +203,7 @@ export class HttpClient {
     while (true) {
       // 每一跳都重新合并 jar：重定向响应里的 Set-Cookie 必须作用于下一跳。
       const merged = this.mergedHeaders(headers, currentUrl);
-      const hop = this.curlOnce(currentMethod, currentUrl, merged, currentBody, preferCharset);
+      const hop = this.nodeOnce(currentMethod, currentUrl, merged, currentBody, preferCharset);
       this.jar?.fromSetCookie(currentUrl, hop.setCookie);
       const location = hop.headers.location;
       if (location && REDIRECT_STATUS.has(hop.status)) {
@@ -207,86 +240,20 @@ export class HttpClient {
     }
   }
 
-  curlOnce(method, url, headers, body, preferCharset) {
-    const headerFile = this.headerFileOnce();
-    const marker = `__LD_META_${Math.random().toString(36).slice(2)}__`;
-    // OkHttp 会把非 ASCII 查询参数按 UTF-8 百分号编码；curl 原样发送会被站点 400。
-    // 注意不能直接 encodeURI(url)：它会把已编码的 %XX 二次编码。
-    const curlUrl = encodeUrlForCurl(url);
-    const args = [
-      '-sS', '--compressed',
-      '--max-time', String(Math.max(1, Math.ceil(this.timeout / 1000))),
-      '-X', method,
-      '-D', headerFile,
-      '-w', `\n${marker}%{http_code}\n%{url_effective}`,
-      '--url', curlUrl,
-    ];
-    for (const [k, v] of Object.entries(headers)) {
-      if (v === undefined || v === null) continue;
-      args.push('-H', `${k}: ${v}`);
-    }
-    if (body !== '' && method !== 'HEAD') args.push('--data-binary', '@-');
-
-    const run = spawnSync('curl', args, {
-      input: body !== '' && method !== 'HEAD' ? body : undefined,
-      maxBuffer: 64 * 1024 * 1024,
-      encoding: null,
-    });
-    if (run.error) {
-      if (run.error.code === 'ENOENT') {
-        throw new NetworkError('NO_CURL', '未找到 curl；离线模式请加 --offline 或 --cassette。', url);
-      }
-      throw new NetworkError('CURL_ERROR', String(run.error.message), url);
-    }
-    if (run.status !== 0) {
-      const stderr = run.stderr ? run.stderr.toString('utf8').trim() : '';
-      const code = run.status === 28 ? 'TIMEOUT' : 'CURL_EXIT';
-      throw new NetworkError(code, `curl 退出码 ${run.status}：${stderr || '无 stderr'}`, url);
-    }
-
-    const stdout = run.stdout ?? Buffer.alloc(0);
-    const markerBuf = Buffer.from(`\n${marker}`);
-    const idx = stdout.lastIndexOf(markerBuf);
-    const bodyBuf = idx >= 0 ? stdout.subarray(0, idx) : stdout;
-    const meta = idx >= 0 ? stdout.subarray(idx + markerBuf.length).toString('utf8') : '';
-    const [codeText] = meta.split('\n');
-    const status = Number(codeText) || 0;
-
-    const headerText = fs.existsSync(headerFile) ? fs.readFileSync(headerFile, 'latin1') : '';
-    const { headers: respHeaders, setCookie } = parseHeaderDump(headerText);
+  nodeOnce(method, url, headers, body, preferCharset) {
+    // OkHttp 会把非 ASCII 查询参数按 UTF-8 百分号编码；注意不能把已有的 %XX 二次编码。
+    const requestUrl = encodeUrlForRequest(url);
+    const response = this.syncNodeRequest(method, requestUrl, headers, body, this.timeout);
+    const bodyBuf = response.body;
+    const respHeaders = response.headers;
     const charset = detectCharset({ headers: respHeaders, bytes: bodyBuf, prefer: preferCharset });
     return {
-      status,
+      status: response.status,
       headers: respHeaders,
-      setCookie,
+      setCookie: response.setCookie,
       bodyBuf,
       text: decodeBody(bodyBuf, charset),
       charset,
     };
   }
-}
-
-export function parseHeaderDump(text) {
-  const blocks = String(text).split(/\r?\n\r?\n/).filter((block) => block.trimStart().startsWith('HTTP/'));
-  const last = blocks.at(-1) ?? '';
-  const headers = {};
-  const setCookie = [];
-  // 中间跳转响应的 Set-Cookie 同样要进 jar（OkHttp 跟随重定向时全部接收）
-  for (const block of blocks) {
-    for (const line of block.split(/\r?\n/).slice(1)) {
-      const idx = line.indexOf(':');
-      if (idx < 0) continue;
-      const name = line.slice(0, idx).trim();
-      if (name.toLowerCase() === 'set-cookie') setCookie.push(line.slice(idx + 1).trim());
-    }
-  }
-  for (const line of last.split(/\r?\n/).slice(1)) {
-    const idx = line.indexOf(':');
-    if (idx < 0) continue;
-    const name = line.slice(0, idx).trim();
-    const value = line.slice(idx + 1).trim();
-    if (!name || name.toLowerCase() === 'set-cookie') continue;
-    headers[name] = value;
-  }
-  return { headers: lowerKeys(headers), setCookie };
 }

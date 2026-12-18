@@ -5,6 +5,7 @@ import {
   unsignedBuffer,
   createSymmetricCrypto,
 } from './crypto.mjs';
+import { parseJsoupDocument } from './analyze/html.mjs';
 
 const bytes = (data) => unsignedBuffer(data);
 
@@ -98,9 +99,198 @@ class SecureRandom {
     return array;
   }
   nextInt(bound) {
-    return Math.floor(Math.random() * (bound || 0x7fffffff));
+    const limit = Number(bound) || 0x7fffffff;
+    if (limit <= 0) return 0;
+    return crypto.randomInt(limit);
   }
 }
+
+class BigInteger {
+  constructor(data) {
+    this._bytes = toBuffer(data);
+  }
+  toByteArray() {
+    let start = 0;
+    while (start < this._bytes.length - 1 && this._bytes[start] === 0) start += 1;
+    let body = this._bytes.subarray(start);
+    if (!body.length) body = Buffer.from([0]);
+    if (body[0] & 0x80) return signedBytes(Buffer.concat([Buffer.from([0]), body]));
+    return signedBytes(body);
+  }
+  toString() {
+    const hex = this._bytes.toString('hex') || '0';
+    return BigInt(`0x${hex}`).toString(10);
+  }
+  bitLength() {
+    const hex = this._bytes.toString('hex') || '0';
+    return BigInt(`0x${hex}`).toString(2).replace(/^0+/, '').length;
+  }
+  intValue() {
+    const hex = this._bytes.toString('hex') || '0';
+    return Number(BigInt(`0x${hex}`) & 0xffffffffn) | 0;
+  }
+}
+
+function bufferFromBase64Url(text) {
+  const normalized = String(text ?? '').replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+  return Buffer.from(padded, 'base64');
+}
+
+class ECPoint {
+  constructor(x, y) {
+    this._x = toBuffer(x);
+    this._y = toBuffer(y);
+  }
+  getAffineX() { return new BigInteger(this._x); }
+  getAffineY() { return new BigInteger(this._y); }
+}
+
+const CURVE_NAMES = {
+  secp256r1: 'prime256v1',
+  prime256v1: 'prime256v1',
+  'p-256': 'prime256v1',
+  p256: 'prime256v1',
+  secp384r1: 'secp384r1',
+  'p-384': 'secp384r1',
+  secp521r1: 'secp521r1',
+  'p-521': 'secp521r1',
+};
+
+class KeyPairGenerator {
+  constructor(algorithm) {
+    this.algorithm = String(algorithm ?? '').toUpperCase();
+    this.curve = 'prime256v1';
+  }
+  initialize(spec) {
+    const name = typeof spec === 'string' ? spec : (spec?.name ?? spec?.curve ?? '');
+    if (name) {
+      const normalized = CURVE_NAMES[String(name).toLowerCase()];
+      if (!normalized) throw new Error(`不支持的椭圆曲线：${name}`);
+      this.curve = normalized;
+    }
+  }
+  generateKeyPair() {
+    if (this.algorithm !== 'EC') {
+      throw new Error(`Packages.java.security.KeyPairGenerator 暂只支持 EC，收到 ${this.algorithm}`);
+    }
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: this.curve });
+    const jwk = publicKey.export({ format: 'jwk' });
+    const pub = {
+      getW: () => new ECPoint(bufferFromBase64Url(jwk.x), bufferFromBase64Url(jwk.y)),
+      getEncoded: () => signedBytes(publicKey.export({ format: 'der', type: 'spki' })),
+    };
+    const priv = {
+      getEncoded: () => signedBytes(privateKey.export({ format: 'der', type: 'pkcs8' })),
+    };
+    return {
+      getPublic: () => pub,
+      getPrivate: () => priv,
+    };
+  }
+}
+KeyPairGenerator.getInstance = (algorithm) => new KeyPairGenerator(algorithm);
+
+function ECGenParameterSpec(name) {
+  this.name = String(name ?? '');
+}
+function PKCS8EncodedKeySpec(encoded) {
+  this.bytes = toBuffer(encoded);
+}
+function X509EncodedKeySpec(encoded) {
+  this.bytes = toBuffer(encoded);
+}
+
+class KeyFactory {
+  constructor(algorithm) {
+    this.algorithm = String(algorithm ?? '').toUpperCase();
+  }
+  generatePrivate(spec) {
+    const encoded = spec?.bytes ?? spec;
+    return crypto.createPrivateKey({ key: toBuffer(encoded), format: 'der', type: 'pkcs8' });
+  }
+  generatePublic(spec) {
+    const encoded = spec?.bytes ?? spec;
+    return crypto.createPublicKey({ key: toBuffer(encoded), format: 'der', type: 'spki' });
+  }
+}
+KeyFactory.getInstance = (algorithm) => new KeyFactory(algorithm);
+
+function signatureHash(algorithm) {
+  const raw = String(algorithm ?? '').replace(/\s+/g, '');
+  const m = /^(MD5|SHA-?1|SHA-?224|SHA-?256|SHA-?384|SHA-?512|SHA3-?256|SHA3-?512)(?:with)?(RSA|ECDSA|DSA|NONE)$/i.exec(raw);
+  if (!m) throw new Error(`Packages.java.security.Signature 暂不支持算法：${algorithm}`);
+  return m[1].toLowerCase()
+    .replace(/^sha-?(\d+)$/, 'sha$1')
+    .replace(/^sha3-?(\d+)$/, 'sha3-$1');
+}
+
+function keyOptions(key) {
+  const keyType = key?.asymmetricKeyType ?? '';
+  return keyType.startsWith('ec') ? { key, dsaEncoding: 'der' } : { key };
+}
+
+class Signature {
+  constructor(algorithm) {
+    this.algorithm = String(algorithm ?? '');
+    this.hash = signatureHash(algorithm);
+    this.mode = '';
+    this.key = null;
+    this.chunks = [];
+  }
+  initSign(key) {
+    this.mode = 'sign';
+    this.key = key;
+    this.chunks = [];
+    return this;
+  }
+  initVerify(key) {
+    this.mode = 'verify';
+    this.key = key;
+    this.chunks = [];
+    return this;
+  }
+  update(data) {
+    this.chunks.push(toBuffer(data));
+    return this;
+  }
+  sign() {
+    if (this.mode !== 'sign') throw new Error('Signature 未 initSign');
+    return signedBytes(crypto.sign(this.hash, Buffer.concat(this.chunks), keyOptions(this.key)));
+  }
+  verify(signature) {
+    if (this.mode !== 'verify') throw new Error('Signature 未 initVerify');
+    return crypto.verify(this.hash, Buffer.concat(this.chunks), keyOptions(this.key), toBuffer(signature));
+  }
+}
+Signature.getInstance = (algorithm) => new Signature(algorithm);
+
+class Mac {
+  constructor(algorithm) {
+    this.algorithm = String(algorithm || 'HmacSHA256');
+    this.key = Buffer.alloc(0);
+    this.chunks = [];
+  }
+  init(keySpec) {
+    this.key = toBuffer(keySpec?.k ?? keySpec);
+    return this;
+  }
+  update(data) {
+    this.chunks.push(toBuffer(data));
+    return this;
+  }
+  doFinal(data) {
+    const raw = String(this.algorithm).replace(/^hmac/i, '');
+    const normalized = raw.toLowerCase().replace(/^sha-?(\d+)$/, 'sha$1').replace(/^sha3-?(\d+)$/, 'sha3-$1');
+    const allowed = new Set(['md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512', 'sha3-256', 'sha3-512']);
+    if (!allowed.has(normalized)) {
+      throw new Error(`Packages.javax.crypto.Mac 暂不支持算法：${this.algorithm}`);
+    }
+    const chunks = data === undefined ? this.chunks : [...this.chunks, toBuffer(data)];
+    return signedBytes(crypto.createHmac(normalized, this.key).update(Buffer.concat(chunks)).digest());
+  }
+}
+Mac.getInstance = (algorithm) => new Mac(algorithm);
 
 class StringBuilder {
   constructor(value = '') {
@@ -112,6 +302,61 @@ class StringBuilder {
   }
   toString() {
     return this.parts.join('');
+  }
+}
+
+class ArrayList {
+  constructor(initial) {
+    this.items = Array.isArray(initial) ? [...initial] : [];
+  }
+  add(value) {
+    this.items.push(value);
+    return true;
+  }
+  addAll(values) {
+    for (const value of values ?? []) this.items.push(value);
+    return true;
+  }
+  get(index) {
+    return this.items[Number(index)];
+  }
+  set(index, value) {
+    const i = Number(index);
+    const previous = this.items[i];
+    this.items[i] = value;
+    return previous;
+  }
+  size() {
+    return this.items.length;
+  }
+  isEmpty() {
+    return this.items.length === 0;
+  }
+  remove(index) {
+    const i = Number(index);
+    if (!Number.isInteger(i)) return this.items.pop();
+    return this.items.splice(i, 1)[0];
+  }
+  clear() {
+    this.items.length = 0;
+  }
+  contains(value) {
+    return this.items.includes(value);
+  }
+  indexOf(value) {
+    return this.items.indexOf(value);
+  }
+  iterator() {
+    return javaIterator(this.items);
+  }
+  toArray() {
+    return [...this.items];
+  }
+  toJSON() {
+    return this.items;
+  }
+  toString() {
+    return `[${this.items.join(', ')}]`;
   }
 }
 
@@ -171,12 +416,61 @@ class ByteArrayOutputStream {
   }
 
   write(buf, offset = 0, length) {
-    const len = length === undefined ? buf.length : length;
-    this.chunks.push(toBuffer(buf).subarray(offset, offset + len));
+    if (typeof buf === 'number') {
+      this.chunks.push(Buffer.from([buf & 255]));
+      return;
+    }
+    const data = toBuffer(buf);
+    const start = Number(offset) || 0;
+    const end = length === undefined ? data.length : start + Number(length);
+    this.chunks.push(data.subarray(start, end));
   }
 
   toByteArray() {
     return signedBytes(Buffer.concat(this.chunks));
+  }
+}
+
+class InputStreamReader {
+  constructor(stream, charset = 'UTF-8') {
+    this.stream = stream;
+    this.charset = String(charset || 'UTF-8');
+    const raw = stream instanceof ByteArrayInputStream
+      ? stream.data.subarray(stream.pos)
+      : toBuffer(stream ?? []);
+    if (stream instanceof ByteArrayInputStream) stream.pos = stream.data.length;
+    this.text = raw.toString(this.charset.toLowerCase().includes('gb') ? 'gbk' : 'utf8');
+    this.pos = 0;
+  }
+  read() {
+    if (this.pos >= this.text.length) return -1;
+    const code = this.text.charCodeAt(this.pos);
+    this.pos += 1;
+    return code;
+  }
+  close() {}
+}
+
+class BufferedReader {
+  constructor(reader) {
+    this.reader = reader;
+    this.pos = 0;
+  }
+  readLine() {
+    const text = this.reader?.text ?? '';
+    if (this.pos >= text.length) return null;
+    let end = this.pos;
+    while (end < text.length && text[end] !== '\n' && text[end] !== '\r') end += 1;
+    const line = text.slice(this.pos, end);
+    if (end < text.length) {
+      if (text[end] === '\r' && text[end + 1] === '\n') end += 2;
+      else end += 1;
+    }
+    this.pos = end;
+    return line;
+  }
+  close() {
+    this.reader?.close?.();
   }
 }
 
@@ -258,6 +552,15 @@ class URLConnection {
 
   getInputStream() { return this.stream(); }
   getErrorStream() { return this.stream(); }
+  getHeaderField(name) {
+    const headers = this.perform().headers ?? {};
+    const target = String(name ?? '').toLowerCase();
+    for (const [key, value] of Object.entries(headers)) {
+      if (key.toLowerCase() !== target) continue;
+      return Array.isArray(value) ? value[0] : value;
+    }
+    return null;
+  }
   getHeaderFields() { return headerFields(this.perform().headers); }
 }
 
@@ -274,6 +577,29 @@ class JavaURL {
   toString() { return this.value; }
   toExternalForm() { return this.value; }
 }
+
+function makeByteString(buffer) {
+  return {
+    hex: () => buffer.toString('hex'),
+    base64: () => buffer.toString('base64'),
+    utf8: () => buffer.toString('utf8'),
+    size: () => buffer.length,
+    toByteArray: () => signedBytes(buffer),
+    toString: () => buffer.toString('utf8'),
+  };
+}
+
+const okioByteString = {
+  of(data, offset = 0, length) {
+    const buf = unsignedBuffer(data);
+    const start = Number(offset) || 0;
+    const size = length === undefined ? buf.length - start : Number(length);
+    return makeByteString(buf.subarray(start, start + size));
+  },
+  encodeUtf8(text) {
+    return makeByteString(Buffer.from(String(text ?? ''), 'utf8'));
+  },
+};
 
 const androidBase64 = {
   DEFAULT: 0,
@@ -338,6 +664,17 @@ export function createPackages({ transport } = {}) {
       security: {
         MessageDigest,
         SecureRandom,
+        KeyPairGenerator,
+        KeyFactory,
+        Signature,
+        spec: {
+          ECGenParameterSpec,
+          PKCS8EncodedKeySpec,
+          X509EncodedKeySpec,
+        },
+      },
+      math: {
+        BigInteger,
       },
       util: {
         Base64: javaBase64,
@@ -347,6 +684,7 @@ export function createPackages({ transport } = {}) {
           copyOfRange: (src, from, to) => Array.from(src).slice(from, to),
           equals: (a, b) => JSON.stringify(a) === JSON.stringify(b),
         },
+        ArrayList,
         HashMap,
         zip: { GZIPInputStream },
       },
@@ -358,6 +696,8 @@ export function createPackages({ transport } = {}) {
       io: {
         ByteArrayInputStream,
         ByteArrayOutputStream,
+        InputStreamReader,
+        BufferedReader,
       },
     },
     // 七猫四合一等源用 hutool 的 md5Hex 做签名；补这个 shim 让调试器能跑这类源
@@ -376,9 +716,20 @@ export function createPackages({ transport } = {}) {
     android: {
       util: { Base64: androidBase64 },
     },
+    okio: {
+      ByteString: okioByteString,
+    },
+    org: {
+      jsoup: {
+        Jsoup: {
+          parse: (html) => parseJsoupDocument(html),
+        },
+      },
+    },
     javax: {
       crypto: {
         Cipher,
+        Mac,
         spec: {
           SecretKeySpec: function (b) {
             this.k = Array.from(b, (x) => x & 255);

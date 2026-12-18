@@ -70,6 +70,7 @@ export class Sandbox {
     if ('console' in globals) context.console = globals.console;
     if ('print' in globals) context.print = globals.print;
     context.java = javaPackage('java', globals.Packages?.java);
+    if (globals.Packages?.org) context.org = javaPackage('org', globals.Packages.org);
     this.context = context;
     this.jsFunctions = [];
 

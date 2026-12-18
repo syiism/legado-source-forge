@@ -99,11 +99,21 @@ export class CookieJar {
       .join('; ');
   }
 
-  getCookie(url) {
+  getCookie(url, key) {
+    if (key !== undefined && key !== null && String(key) !== '') return this.cookieValue(url, key);
     return this.headerFor(url);
   }
 
-  getKey(url) {
+  cookieValue(url, name) {
+    const host = hostOf(url);
+    const p = pathOf(url);
+    const target = String(name);
+    const found = this.cookies.find((c) => c.name === target && this.matches(c, host, p));
+    return found ? found.value : '';
+  }
+
+  getKey(url, key) {
+    if (key !== undefined && key !== null && String(key) !== '') return this.cookieValue(url, key);
     return hostOf(url);
   }
 

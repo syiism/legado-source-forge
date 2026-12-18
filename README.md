@@ -62,7 +62,7 @@ node rule-debugger/bin/legado-debug.mjs \
 ## 环境
 
 - Node.js 20.11+（测试用到 `import.meta.dirname`；Node 20/22/24 均支持）。
-- 调试器联网依赖系统 `curl`；`--offline` / `--cassette` 不需要。
+- 调试器联网使用 Node 内置 `http`/`https`（worker 线程同步封装），支持 `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` 环境变量代理，不依赖系统 `curl`；`--offline` / `--cassette` 不触网。
 - 测试：`npm test` 或 `node --test rule-debugger/test/*.test.mjs`（Node 24 的 `node --test <dir>` 会把目录当文件执行，需用通配）。
 - 命令入口：`node bin/legado-forge.mjs <init|build|unbuild|scaffold|debug|test>`。
 
@@ -87,7 +87,7 @@ node rule-debugger/bin/legado-debug.mjs \
 | 正则 | JSON/JS/HTML/纯文本结果均执行 `##正则##替换`；`@` 正则后缀有限 | `replaceRegex` 的 JS 形态已支持；继续核对边界 |
 | JSONPath | `$.a.b` / 裸 `a.b` / `[n]` / `[*]` | 递归 `..`、切片 `[a:b]`、过滤 `[?()]`、`$..*` |
 | 内嵌规则 | `{{}}` 规则/JS 双分支求值；`@put`、`@get:` 生效；`{{@CSS:...}}` 可用 | 嵌套复杂表达式、`@get:` 之外的规则参数 |
-| 脚本 API | `java.getString/getStringList` 支持 JSONPath + HTML 引擎；`createSign` 已实现；HMAC/RSA 参数顺序对齐 | 完整 `Packages.*` 与 `getStrRule` |
+| 脚本 API | `java.getString/getStringList` 支持 JSONPath + HTML 引擎；`@get:{key}` 支持花括号；`createSign` 已实现；HMAC/RSA 参数顺序对齐；`Packages.java.security` 支持 EC `KeyPairGenerator/KeyFactory/Signature`、`javax.crypto.Mac`、`org.jsoup.Jsoup.parse`、`okio.ByteString` | 完整 `Packages.*` 与 `getStrRule` |
 
 ### 流程调试
 
@@ -96,7 +96,7 @@ node rule-debugger/bin/legado-debug.mjs \
 | 五环节串联 | `--flow` 自动跑 `searchUrl → bookList → bookinfo → toc → content`；HTML 列表按元素返回；`replaceRegex` 后处理 | 发现页、登录、`reverseToc` 排序、`checkKeyWord` 过滤 |
 | 字段规则喂参 | `--flow` 自动把选中书/章喂给字段规则；单步模式仍可手动 `--result` | 搜索结果全部字段的完整 SearchBook 语义 |
 | 发现页 | 只跑 `exploreUrl` 单步 | 解析分类行 → 跑对应 `bookList`，处理分页与多行聚合 |
-| `bookUrl/tocUrl` 链路 | `--flow` 自动解引用；`nextContentUrl` 正文翻页已支持（最多 3 页，防跟下一章）；`--follow` 可单步跟进 | `nextTocUrl` 多页目录、完整分页配置 |
+| `bookUrl/tocUrl` 链路 | `--flow` 自动解引用；`nextContentUrl` 正文翻页已支持（最多 3 页，防跟下一章）；`nextTocUrl` 按目录页求值并记入摘要；`--follow` 可单步跟进 | `nextTocUrl` 自动抓取并合并多页目录、完整分页配置 |
 | 登录链路 | 只执行 `loginUrl` / `loginUi` 单段 | `loginCheckJs` 触发、`getVerificationCode`、登录态在后续请求中回放 |
 
 ### 未完成的机制
@@ -108,7 +108,7 @@ node rule-debugger/bin/legado-debug.mjs \
 | 五环节上下文 | `--flow` 自动选书/章并贯通 `book/chapter`；`--follow` 跟进单条 URL | 一次只跑选中的一本/一章，不批量迭代列表；不做 `reverseToc` 排序 |
 | 登录检查 | 只执行 `loginUrl` / `loginUi` | `loginCheckJs` 不触发，验证码与 WebView cookie 无回传 |
 | WebView / 浏览器 | `startBrowser` 记录型 no-op，`startBrowserAwait` 抛错 | 页面等待、JS 注入、cookie 回传、返回值缺失 |
-| 网络栈 | 同步 `curl`；data URI 本地解析，`type` → hex | 无 Cronet/TLS 指纹与代理；`retry/timeout` 不生效 |
+| 网络栈 | Node 内置 `http`/`https`（worker 同步调用），支持环境变量代理；data URI 本地解析，`type` → hex | 无 Cronet/TLS 指纹；`retry/timeout` 不生效 |
 | Cookie | 内存 jar + 显式文件；重定向链内 `Set-Cookie` 已回填 | 无 public suffix / 域名策略细化，跨运行依赖 `--cookie-jar` |
 | 缓存 / 变量 | 内存 TTL；raw 与 key 已同步 | 无磁盘缓存；默认不写 `--state`，跨进程与 python 驱动共享需显式指定 |
 | Rhino 保真 | 已知差异见调试器 README | Java String 方法语义、`int` 溢出、`==` 隐式转换、跨线程 jsLib 竞态 |

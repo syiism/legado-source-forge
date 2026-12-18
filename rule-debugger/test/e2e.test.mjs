@@ -348,6 +348,22 @@ test('@js 内的 {{}} 与 @put 生效', () => {
   assert.equal(inlineJs.code, 0);
   assert.equal(json(inlineJs.stdout).steps[0].result.text, '2');
 
+  const getFile = path.join(dir, 'get-source.json');
+  fs.writeFileSync(getFile, JSON.stringify([{
+    bookSourceName: 'get-braces',
+    bookSourceUrl: 'https://get.test',
+    ruleBookInfo: {
+      init: "<js>(function(){java.put('bi_name', '书名'); return '书名';})()</js>",
+      name: '@get:{bi_name}',
+    },
+  }]));
+  const get = runCli([
+    '--source', getFile, '--rule', 'bookinfo.init', '--result', '<html></html>',
+    '--rule', 'bookinfo.name', '--result', '<html></html>', '--offline', '--json',
+  ]);
+  assert.equal(get.code, 0);
+  assert.equal(json(get.stdout).steps[1].result.text, '书名');
+
   const broken = runCli([
     '--source', file, '--js', "var x = '{{nope()}}'; 'ok'", '--offline', '--json',
   ]);

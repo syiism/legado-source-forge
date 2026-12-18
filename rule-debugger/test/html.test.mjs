@@ -110,3 +110,14 @@ test('XPath 显式报错而不是静默返回空', () => {
 test('evaluateRuleString 对非 HTML 文本也应用 ## 正则替换', () => {
   assert.equal(evaluateRuleString('a\nb', '##\\n##|'), 'a|b');
 });
+
+test('列表项裸 text / 属性规则（Legado getResultLast 语义）', () => {
+  const item = '<a href="/c/1">第一章<i class="red"> [免费]</i></a>';
+  assert.equal(evaluateSelector(item, 'text'), '第一章 [免费]');
+  assert.equal(evaluateSelector(item, 'href'), '/c/1');
+  assert.equal(evaluateSelector(item, '@href'), '/c/1');
+  assert.equal(evaluateRuleString(item, 'text##\\s*\\[免费\\]##'), '第一章');
+  assert.equal(evaluateRuleString(item, 'href##^/##https://x.test/'), 'https://x.test/c/1');
+  // 非片段页面下，裸 href 仍按 Legado 的属性语义返回空，而不是误当标签选择器
+  assert.equal(evaluateSelector(HTML, 'href'), '');
+});

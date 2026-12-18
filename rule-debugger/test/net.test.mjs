@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
-import { HttpClient, NetworkError, parseHeaderDump, encodeUrlForCurl } from '../lib/net/http.mjs';
+import { spawn } from 'node:child_process';
+import { HttpClient, NetworkError, encodeUrlForRequest } from '../lib/net/http.mjs';
 import { Cassette, CassetteMiss } from '../lib/net/cassette.mjs';
 import { CookieJar } from '../lib/net/cookies.mjs';
 import { decodeBody, detectCharset, charsetFromContentType } from '../lib/net/charset.mjs';
@@ -115,6 +115,15 @@ test('cookie jar 按域 / 路径 / hostOnly 回送', () => {
   seeded.seed('p=1; q=2');
   assert.equal(seeded.headerFor('https://any.test/'), 'p=1; q=2');
   assert.deepEqual(CookieJar.fromJSON(seeded.toJSON()).headerFor('https://any.test/'), 'p=1; q=2');
+
+  const named = new CookieJar();
+  named.fromSetCookie('https://book.test/book/1.html', [
+    'novel_browser_token=v2.123.abc; Path=/',
+    'other=1; Path=/',
+  ]);
+  assert.equal(named.getKey('https://book.test/', 'novel_browser_token'), 'v2.123.abc');
+  assert.equal(named.getCookie('https://book.test/', 'novel_browser_token'), 'v2.123.abc');
+  assert.equal(named.getKey('https://book.test/'), 'book.test');
 });
 
 test('请求头合并：UA > 书源 header > 单次请求，显式 Cookie 时不叠加 jar', () => {
@@ -131,30 +140,14 @@ test('请求头合并：UA > 书源 header > 单次请求，显式 Cookie 时不
   assert.equal(explicit.Cookie, 'manual=1');
 });
 
-test('curl URL 编码：保留已有 %XX，其余仍按 encodeURI 处理', () => {
+test('请求 URL 编码：保留已有 %XX，其余仍按 encodeURI 处理', () => {
   assert.equal(
-    encodeUrlForCurl('https://x.test/?p=%7B%22t%22%3A1%7D'),
+    encodeUrlForRequest('https://x.test/?p=%7B%22t%22%3A1%7D'),
     'https://x.test/?p=%7B%22t%22%3A1%7D',
   );
-  assert.equal(encodeUrlForCurl('https://x.test/?q=你好'), 'https://x.test/?q=%E4%BD%A0%E5%A5%BD');
-  assert.equal(encodeUrlForCurl('https://x.test/?q=100%'), 'https://x.test/?q=100%25');
-  assert.equal(encodeUrlForCurl('https://x.test/?q=%ZZ'), 'https://x.test/?q=%25ZZ');
-});
-
-test('header dump：跳转响应与最终响应的 Set-Cookie 都收集', () => {
-  const dump = [
-    'HTTP/1.1 302 Found',
-    'Location: https://x.test/final',
-    'Set-Cookie: hop=1; Path=/',
-    '',
-    'HTTP/1.1 200 OK',
-    'Content-Type: text/html; charset=gbk',
-    'Set-Cookie: sid=2; Path=/',
-    '',
-  ].join('\r\n');
-  const { headers, setCookie } = parseHeaderDump(dump);
-  assert.equal(headers['content-type'], 'text/html; charset=gbk');
-  assert.deepEqual(setCookie, ['hop=1; Path=/', 'sid=2; Path=/']);
+  assert.equal(encodeUrlForRequest('https://x.test/?q=你好'), 'https://x.test/?q=%E4%BD%A0%E5%A5%BD');
+  assert.equal(encodeUrlForRequest('https://x.test/?q=100%'), 'https://x.test/?q=100%25');
+  assert.equal(encodeUrlForRequest('https://x.test/?q=%ZZ'), 'https://x.test/?q=%25ZZ');
 });
 
 test('GBK 解码与字符集探测优先级', () => {
@@ -190,9 +183,7 @@ test('type 选项对回放响应返回 hex', () => {
   assert.equal(res.body, Buffer.from('abc').toString('hex'));
 });
 
-const hasCurl = spawnSync('curl', ['--version'], { encoding: 'utf8' }).status === 0;
-
-test('真实请求：重定向链内的 Set-Cookie 作用于下一跳', { skip: !hasCurl, timeout: 15000 }, async () => {
+test('真实请求：重定向链内的 Set-Cookie 作用于下一跳', { timeout: 15000 }, async () => {
   const script = path.join(dir, 'redirect-server.mjs');
   fs.writeFileSync(script, [
     "import http from 'node:http';",
@@ -230,7 +221,7 @@ test('真实请求：重定向链内的 Set-Cookie 作用于下一跳', { skip: 
   }
 });
 
-test('真实请求：已编码的 %XX 不会被二次编码', { skip: !hasCurl, timeout: 15000 }, async () => {
+test('真实请求：已编码的 %XX 不会被二次编码', { timeout: 15000 }, async () => {
   const script = path.join(dir, 'echo-url-server.mjs');
   fs.writeFileSync(script, [
     "import http from 'node:http';",
@@ -259,6 +250,55 @@ test('真实请求：已编码的 %XX 不会被二次编码', { skip: !hasCurl, 
     );
     const echoed = JSON.parse(res.body);
     assert.equal(echoed.url, `/echo?payload=${payload}&q=${encodeURIComponent('你好')}`);
+  } finally {
+    child.kill();
+  }
+});
+
+test('真实请求：POST body、gzip 解压与单跳超时', { timeout: 15000 }, async () => {
+  const script = path.join(dir, 'node-stack-server.mjs');
+  fs.writeFileSync(script, [
+    "import http from 'node:http';",
+    "import zlib from 'node:zlib';",
+    "const server = http.createServer((req, res) => {",
+    "  if (req.url === '/slow') { setTimeout(() => { res.writeHead(200); res.end('late'); }, 1000); return; }",
+    '  const chunks = [];',
+    "  req.on('data', (c) => chunks.push(c));",
+    "  req.on('end', () => {",
+    "    const payload = JSON.stringify({ method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString('utf8') });",
+    "    res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip' });",
+    '    res.end(zlib.gzipSync(payload));',
+    '  });',
+    '});',
+    "server.listen(0, '127.0.0.1', () => console.log('ready ' + server.address().port));",
+  ].join('\n'));
+  const child = spawn(process.execPath, [script], { stdio: ['ignore', 'pipe', 'inherit'] });
+  try {
+    const port = await new Promise((resolve, reject) => {
+      let buffer = '';
+      child.stdout.on('data', (chunk) => {
+        buffer += chunk;
+        const match = /ready (\d+)/.exec(buffer);
+        if (match) resolve(Number(match[1]));
+      });
+      child.once('error', reject);
+      child.once('exit', (code) => reject(new Error(`server exited ${code}`)));
+    });
+    const client = new HttpClient({ timeout: 300 });
+    const res = client.request('POST', `http://127.0.0.1:${port}/submit`, {
+      headers: { 'content-type': 'text/plain' },
+      body: 'hello-node',
+    });
+    const echoed = JSON.parse(res.body);
+    assert.equal(echoed.method, 'POST');
+    assert.equal(echoed.body, 'hello-node');
+    assert.equal(echoed.headers['content-length'], '10');
+
+    const slow = new HttpClient({ timeout: 100 });
+    assert.throws(
+      () => slow.request('GET', `http://127.0.0.1:${port}/slow`),
+      (err) => err instanceof NetworkError && err.code === 'TIMEOUT',
+    );
   } finally {
     child.kill();
   }

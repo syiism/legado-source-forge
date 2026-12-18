@@ -119,11 +119,18 @@ export function makeSourceBindings({ source, store, jar, hooks }) {
   };
 
   const cookie = {
-    getCookie: (url) => jar.headerFor(url),
+    getCookie: (url, key) => jar.getCookie(url, key),
     setCookie: (url, value) => jar.setCookie(url, value),
     replaceCookie: (url, value) => jar.replaceCookie(url, value),
-    removeCookie: (url) => jar.removeCookie(url),
-    getKey: (url) => jar.getKey(url),
+    removeCookie: (url, key) => {
+      if (key === undefined || key === null || String(key) === '') return jar.removeCookie(url);
+      const removed = jar.cookieValue(url, key) !== '';
+      for (const name of [String(key)]) {
+        jar.cookies = jar.cookies.filter((c) => c.name !== name);
+      }
+      return removed;
+    },
+    getKey: (url, key) => jar.getKey(url, key),
     setKey: (...args) => {
       hooks.noop('cookie.setKey');
       return args[0];

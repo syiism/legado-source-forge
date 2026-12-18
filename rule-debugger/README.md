@@ -81,7 +81,7 @@ node rule-debugger/bin/legado-debug.mjs [--source <dist.json> | --project <dir>]
 | `--chapter-index <n>` | 目录下标，0 起，默认 0 |
 | `--result <text\|@file>` | 给 `--flow` 时作为搜索响应体，跳过 searchUrl 请求（便于离线喂 fixture） |
 
-流程行为对齐 Legado 的主干：`init` 输出非空时作为详情字段内容；`tocUrl` 为空回退到书籍 URL；`bookUrl`/`tocUrl`/`chapterUrl` 都支持相对路径与 `,{...}` 选项；`chapterUrl` 为 data URI 时本地解析，`type` 非空得到 hex。HTML 列表规则（`bookList`/`chapterList`）返回元素 HTML 供后续字段规则继续选择；正文阶段执行 `replaceRegex`，并在存在 `nextContentUrl` 时最多合并 3 页（自动跳过下一章 URL）。每个子步骤都会出现在报告里，末尾额外给 `report.flow` 摘要。一次只跑选中的一本/一章，仍不做 `nextTocUrl` 多页目录、`reverseToc` 与发现页/登录流水线。
+流程行为对齐 Legado 的主干：`init` 输出非空时作为详情字段内容；`tocUrl` 为空回退到书籍 URL；`bookUrl`/`tocUrl`/`chapterUrl` 都支持相对路径与 `,{...}` 选项；`chapterUrl` 为 data URI 时本地解析，`type` 非空得到 hex。HTML 列表规则（`bookList`/`chapterList`）返回元素 HTML 供后续字段规则继续选择；`nextTocUrl` 按目录页求值并回显到 `report.flow.toc.nextTocUrl`；正文阶段执行 `replaceRegex`，并在存在 `nextContentUrl` 时最多合并 3 页（自动跳过下一章 URL）。每个子步骤都会出现在报告里，末尾额外给 `report.flow` 摘要。一次只跑选中的一本/一章，仍不自动抓取 `nextTocUrl` 多页目录，也不做 `reverseToc` 与发现页/登录流水线。
 
 ### 每步输入
 
@@ -110,7 +110,7 @@ node rule-debugger/bin/legado-debug.mjs [--source <dist.json> | --project <dir>]
 
 | 参数 | 说明 |
 |------|------|
-| `--timeout <ms>` | curl `--max-time`（每跳重定向单独计时），默认 15000 |
+| `--timeout <ms>` | Node `http`/`https` 单跳请求超时（每跳重定向单独计时），默认 15000 |
 | `--ua <UA>` | 覆盖 User-Agent |
 | `--charset <enc>` | 强制响应编码（`gbk`/`big5`/…） |
 | `--offline` | 禁止真实请求；无 cassette 时抛 `OFFLINE` |
@@ -123,7 +123,7 @@ node rule-debugger/bin/legado-debug.mjs [--source <dist.json> | --project <dir>]
 
 发送前只对非 ASCII 等字符做百分号编码，**保留 URL 中已有的 `%XX`**；不会把 `%7B` 二次编码成 `%257B`（与 OkHttp 一致）。
 
-`data:…;base64,` 在本地解析，不经过 curl；URL 选项 `type` 非空时返回解码字节的 hex（对齐 `AnalyzeUrl.getStrResponseAwait`），否则按 charset 解码为文本。
+`data:…;base64,` 在本地解析，不经过网络栈；URL 选项 `type` 非空时返回解码字节的 hex（对齐 `AnalyzeUrl.getStrResponseAwait`），否则按 charset 解码为文本。
 
 ### 状态与输出
 
@@ -188,7 +188,7 @@ node rule-debugger/bin/legado-debug.mjs [--source <dist.json> | --project <dir>]
 | 选择器 | HTML 选择器支持常用 `@CSS:`/默认语法与常见伪类；XPath、未实现伪类、完整 `!` 排除/区间索引会显式报错，不再静默返回空 |
 | `java.getString/getStringList` | 支持 JSONPath 子集 + HTML 引擎 + `##` 正则；XPath 显式报错；`java.getStrRule` 未实现 |
 | 请求选项 `retry` / `timeout` | 只解析不执行：网络层固定用 `--timeout`，不做自动重试 |
-| 五环节细节 | `--flow` 已支持 HTML 列表元素、`replaceRegex`、`nextContentUrl` 单章翻页（最多 3 页）；仍不复刻 `checkKeyWord` 过滤、`canReName` 保护、`reverseToc`/`-` 目录排序、`nextTocUrl` 多页目录、`sourceRegex`/`webJs` 后处理与 `nextChapterUrl` 上下文；一次只跑选中的一本/一章 |
+| 五环节细节 | `--flow` 已支持 HTML 列表元素、`replaceRegex`、`nextContentUrl` 单章翻页（最多 3 页）、`nextTocUrl` 目录页求值回显；仍不复刻 `checkKeyWord` 过滤、`canReName` 保护、`reverseToc`/`-` 目录排序、`nextTocUrl` 自动抓取多页目录、`sourceRegex`/`webJs` 后处理与 `nextChapterUrl` 上下文；一次只跑选中的一本/一章 |
 | 列表迭代 | `--flow` 只取第 N 条，不批量解析全部搜索结果或全部章节 |
 
 ### java.* 支持
@@ -196,7 +196,7 @@ node rule-debugger/bin/legado-debug.mjs [--source <dist.json> | --project <dir>]
 - 真实实现：`md5Encode/md5Encode16`、`base64Encode/base64Decode/base64DecodeToByteArray`、`hexEncodeToString/hexDecodeToString/hexDecodeToByteArray`、`digestHex/digestBase64Str`、`HMacHex/HMacBase64`（参数顺序 `(data, algorithm, key)`）、`createSymmetricCrypto`、`createAsymmetricCrypto`（支持 `(transformation)` + `setPublicKey/setPrivateKey` 与旧的三参写法）、`createSign`（`SHA256withRSA` 等）、`encodeURI`（仅 UTF-8，非 UTF-8 显式报错）、`strToBytes/bytesToStr`（UTF-8/解码支持字符集）、`timeFormat/timeFormatUTC`、`randomUUID`、`androidId`（固定假值）、`toURL`、`getString/getStringList`（JSONPath + HTML 引擎 + `##` 正则）。
 - 记录型 no-op：`toast/longToast/log/refreshExplore/reLoginView/upLoginData/refreshJSLib/refreshContent/showBrowser/showReadingBrowser/open/openUrl/setContent`。
 - `get(key)` 读 `java.put` 写入的变量；`get(url, headers)`（两个参数）以及 `connect/head/post/ajax` 返回 `{body(), code(), headers(), url(), toString()}`；`ajax` 失败时返回错误文本（与 Legado 返回堆栈字符串一致），但 `OFFLINE` / `CASSETTE_MISS` 会抛出以中断调试。
-- `Packages.*`：`java.lang`（String/StringBuilder/Integer/Long/Thread/System）、`java.net`（URLEncoder + URL.openConnection → 调试器 HTTP 客户端）、`java.io`（ByteArray 流）、`java.util`（Base64/UUID/Arrays/HashMap/zip.GZIPInputStream）、`java.security`（MessageDigest/SecureRandom）、`java.nio.charset.StandardCharsets`、`android.util.Base64`、`javax.crypto.Cipher` + `SecretKeySpec/IvParameterSpec/GCMParameterSpec`。
+- `Packages.*`：`java.lang`（String/StringBuilder/Integer/Long/Thread/System）、`java.net`（URLEncoder + URL.openConnection → 调试器 HTTP 客户端，支持 `getHeaderField`）、`java.io`（ByteArray 流、`InputStreamReader`/`BufferedReader`，支持 `OutputStream.write(int)`）、`java.util`（Base64/UUID/Arrays/ArrayList/HashMap/zip.GZIPInputStream）、`java.security`（MessageDigest/SecureRandom/KeyPairGenerator/KeyFactory/Signature + `spec.ECGenParameterSpec/PKCS8EncodedKeySpec/X509EncodedKeySpec`）、`java.math.BigInteger`、`java.nio.charset.StandardCharsets`、`android.util.Base64`、`javax.crypto`（Cipher/Mac + `SecretKeySpec/IvParameterSpec/GCMParameterSpec`）、`org.jsoup.Jsoup.parse`（也暴露为顶层 `org`，返回支持 `select/size/get/first/attr/text/html` 的文档）、`okio.ByteString`（`of/encodeUtf8` + `hex/base64/utf8`）。
 
 ### 加密对照（`help/JsEncodeUtils.kt` 语义）
 
@@ -217,7 +217,8 @@ node rule-debugger/bin/legado-debug.mjs [--source <dist.json> | --project <dir>]
 
 ## 网络与 cassette
 
-- 请求由 `spawnSync('curl', …)` 同步执行：`--compressed -D <headers> -w <code>`；非 ASCII URL 先 `encodeURI`（OkHttp 行为）。找不到 curl 时提示改用 `--offline`。
+- 请求由 Node 内置 `http`/`https` 发送：worker 线程执行异步请求，主线程用 `Atomics.wait` + `receiveMessageOnPort` 同步取回结果；默认请求 `gzip, deflate, br` 并在本地解压。非 ASCII URL 先 `encodeURI`（OkHttp 行为），保留已有 `%XX`。不依赖系统 `curl`。
+- 支持环境变量代理：按协议读取 `HTTP_PROXY`/`HTTPS_PROXY`（回退 `ALL_PROXY`）与 `NO_PROXY`；HTTP 目标发绝对 URL，HTTPS 目标走 `CONNECT` 隧道，代理 URL 带账号密码时发送 `Proxy-Authorization`。
 - 重定向由调试器逐跳处理（最多 5 跳）：301/302/303 转 GET，307/308 保留方法与 body；每跳都解析 `Set-Cookie` 回填 jar，并用更新后的 jar 合并下一跳请求头。最终 URL 写入报告的 `followed`/`net`。
 - data URI 本地解析，不触网；URL 选项 `type` 非空时返回原始字节的 hex（对齐 `AnalyzeUrl.getStrResponseAwait`），否则按 charset 解码。`java.ajax` 与 `--follow` 都走这条路径。
 - 编码优先级：`--charset` > `Content-Type charset` > `<meta charset>` 嗅探 > `utf-8`；用 `TextDecoder`（Node 全 ICU，支持 gbk/big5），去 BOM。
@@ -241,7 +242,7 @@ node rule-debugger/bin/legado-debug.mjs [--source <dist.json> | --project <dir>]
 - **字段规则要各自喂同一份 book JSON**：`bookinfo.name` 这类规则用 `$.name` 求值，`result` 应是详情数据。多步串联时第 N 步拿到的是第 N-1 步的**字符串输出**，所以 `init → name → author` 不会按预期工作；要么每一步都写 `--result @detail.json`，要么只跑一个 `<js>` 原子一次性取全字段。`--follow` 只解决“URL → 响应”，不会自动把同一份详情数据分发给多个字段。
 - **`java.get` 两个重载按参数个数分派**：`java.get('键')` 读 `java.put` 变量；HTTP 请求必须传两个参数（`java.get(url, headers)`）或用 `java.connect(url)`。只传 URL 的 `java.get(url)` 会按变量读取返回空串，这是 Legado 的重载规则，不是网络失败。
 - **`@put` 的求值基准是当前 result**：`name: "book.title@put:{\"bid\":\"$.id\"}"` 只有在 `result` 是详情/书籍 JSON 时才能拿到 `$.id`；先跑 `init` 或显式 `--result @detail.json`。
-- **HTTP 200 + 空体是上游风控，不是调试器吞了响应**：部分接口在特定出口 IP 上无论签名与否都返回 0 字节（`curl` 直连同样如此）。报告里的 `net[].bytes=0` 即此情形，和真机可能不一致，需换网络或上真机复核。
+- **HTTP 200 + 空体是上游风控，不是调试器吞了响应**：部分接口在特定出口 IP 上无论签名与否都返回 0 字节（直接请求同样如此）。报告里的 `net[].bytes=0` 即此情形，和真机可能不一致，需换网络或上真机复核。
 - **cassette 按完整 URL 精确匹配**：URL 里带 `_rticket` / 毫秒时间戳等易变参数时，回放会未命中。先用 `--record` 在同一时刻录制并回放，或改用 `--result @fixture` 直接喂已保存的响应体。
 - **`--var` / `--state` 与 `source.getVariable()` 已打通**：按 key 写入的值会同步回整串源变量 JSON，规则里 `JSON.parse(source.getVariable())` 能立即看到。
 - 请求选项允许未加引号的键、逗号后空白（`{method:"POST"}`、`url, {"type":"qm"}`），对齐 Legado 的 GSON 宽松解析；`type`/`method`/`headers`/`body`/`charset` 由 `--follow` 或 `java.ajax` 应用，`retry`/`timeout` 仍忽略。
@@ -252,7 +253,7 @@ node rule-debugger/bin/legado-debug.mjs [--source <dist.json> | --project <dir>]
 node --test rule-debugger/test/*.test.mjs
 ```
 
-Node 24 的 `node --test <dir>` 会把目录当 glob 命中再当文件执行，需用上面的通配写法。当前 107 条测试（`npm test` 为准），新增覆盖：HTML 选择器（`@CSS:`/默认语法/伪类/组合器/实体/未闭合标签/XPath 显式报错）、HTML `--flow`（列表元素、`replaceRegex`、`nextContentUrl` 翻页）、HMAC Legado 参数顺序、RSA setter 风格与 Node 24 兼容、`createSign`、模板裸 URL/@js 自动包装。
+Node 24 的 `node --test <dir>` 会把目录当 glob 命中再当文件执行，需用上面的通配写法。当前 111 条测试（`npm test` 为准），新增覆盖：HTML 选择器（`@CSS:`/默认语法/伪类/组合器/实体/未闭合标签/XPath 显式报错/列表项裸 `text`/`href`）、HTML `--flow`（列表元素、`replaceRegex`、`nextContentUrl` 翻页、`nextTocUrl` 目录页求值）、HMAC Legado 参数顺序、RSA setter 风格与 Node 24 兼容、`createSign`、模板裸 URL/@js 自动包装、Node `http`/`https` 网络栈（重定向、POST、gzip 解压、超时、代理与 Cookie 具名键）、EC 密钥/签名与 `Mac`、`okio.ByteString`、`org.jsoup.Jsoup`、`@get:{key}`、`ArrayList`/`BufferedReader`/`getHeaderField`。
 
 ## 安全提示
 
